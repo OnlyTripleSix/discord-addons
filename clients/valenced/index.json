@@ -209,6 +209,37 @@
           }
         }
       }
+    },
+    "dev.itstriplesix.autoconvert": {
+      "name": "AutoConvert",
+      "description": "Two-way conversions, local chat annotations and configurable automatic sharing of units, money and Discord timestamps.",
+      "author": "ItsTripleSix",
+      "icon": "PuzzlePieceIcon",
+      "channels": {
+        "latest": "0.1.0-beta17"
+      },
+      "versions": {
+        "0.1.0-beta17": {
+          "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.autoconvert@0.1.0-beta17.zip",
+          "sha256": "1e55565b0e0a7e11db146bf3d9a993ab0d02f88f504d1a48658e79ed55fa9785",
+          "size": 41505,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            },
+            "valenced.settings.plugins": {
+              "version": "*"
+            },
+            "dev.cocobo1.command-lib": {
+              "version": ">=2.0.0 <3",
+              "optional": true
+            }
+          }
+        }
+      }
     }
   }
 }

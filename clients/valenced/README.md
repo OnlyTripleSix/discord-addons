@@ -10,6 +10,9 @@ Add this repository URL in Valenced's plugin manager:
 | Settings Pins | 0.1.4 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.settings-pins@0.1.4.zip) |
 | Quick Mock | 0.1.0 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.quick-mock@0.1.0.zip) |
 | Hidden Channels | 0.1.0 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.hidden-channels@0.1.0.zip) |
+| AutoConvert | 0.1.0-beta17 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.autoconvert@0.1.0-beta17.zip) · [Guide](plugins/autoconvert/README.md) |
+
+AutoConvert provides configurable two-way conversions for explicitly saved friends, including native Discord timestamps, regional measurements, and optional exchange rates. See the [setup and feature guide](plugins/autoconvert/README.md). Developer Mode is not required by AutoConvert; Settings Pins 0.1.4 needs it for initial discovery of AutoConvert.
 
 Purge Tools opens a complete preview-and-cleanup panel, with per-target filters, pinned/media protection, reaction scopes, pacing, reports, and account-specific checkpoints. Start and saved-job Resume require confirmation on the phone. Automatic resume stays disabled. No top confirmation banner is shown.
 
