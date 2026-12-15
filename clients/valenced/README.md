@@ -11,6 +11,9 @@ Add this repository URL in Valenced's plugin manager:
 | Quick Mock | 0.1.0 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.quick-mock@0.1.0.zip) |
 | Hidden Channels | 0.1.0 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.hidden-channels@0.1.0.zip) |
 | AutoConvert | 0.1.0-beta17 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.autoconvert@0.1.0-beta17.zip) · [Guide](plugins/autoconvert/README.md) |
+| Fuck your suggestion | 0.1.0 | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.no-suggested-channels@0.1.0.zip) · [Guide](plugins/no-suggested-channels/README.md) |
+
+Fuck your suggestion removes Suggested channel sections across servers while keeping manually selected channels and server preferences intact. Enable it and forget about it; no settings or Developer Mode required. Disable it to restore native behavior. The final beta was confirmed working on-device.
 
 AutoConvert provides configurable two-way conversions for explicitly saved friends, including native Discord timestamps, regional measurements, and optional exchange rates. See the [setup and feature guide](plugins/autoconvert/README.md). Developer Mode is not required by AutoConvert; Settings Pins 0.1.4 needs it for initial discovery of AutoConvert.
 

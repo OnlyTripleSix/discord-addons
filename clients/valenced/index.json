@@ -240,6 +240,30 @@
           }
         }
       }
+    },
+    "dev.itstriplesix.no-suggested-channels": {
+      "name": "Fuck your suggestion",
+      "description": "Remove Suggested channel sections across servers without changing selected channels or server preferences. No settings or Developer Mode required.",
+      "author": "ItsTripleSix",
+      "icon": "PuzzlePieceIcon",
+      "channels": {
+        "latest": "0.1.0"
+      },
+      "versions": {
+        "0.1.0": {
+          "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.no-suggested-channels@0.1.0.zip",
+          "sha256": "5ba8eb404c270caf824b4efce4a73b4343633831f8d7d30310c76bdb9be78ddf",
+          "size": 4931,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
+        }
+      }
     }
   }
 }

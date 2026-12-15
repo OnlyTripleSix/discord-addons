@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "dev.itstriplesix.no-suggested-channels",
+  "name": "Fuck your suggestion",
+  "description": "Remove Suggested channel sections across servers without changing selected channels or server preferences. No settings or Developer Mode required.",
+  "author": "ItsTripleSix",
+  "version": "0.1.0",
+  "icon": "PuzzlePieceIcon",
+  "dependencies": {
+    "valenced.api": {
+      "version": ">=1 <2"
+    },
+    "discord": {
+      "version": "*"
+    }
+  },
+  "dist": {
+    "script": "index.js"
+  }
+}
