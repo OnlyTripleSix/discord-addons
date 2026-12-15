@@ -264,6 +264,33 @@
           }
         }
       }
+    },
+    "dev.itstriplesix.six-qol": {
+      "name": "Six's QoL",
+      "description": "Development beta: strict category collapse, individually hidden channels and entire categories, per-account and per-server preferences, and nested visibility management. No Developer Mode required.",
+      "author": "ItsTripleSix",
+      "icon": "PuzzlePieceIcon",
+      "channels": {
+        "latest": "0.1.0-beta19"
+      },
+      "versions": {
+        "0.1.0-beta19": {
+          "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta19.zip",
+          "sha256": "dd7f204ee448bd1729183dfb1abfef2b49db3c82d08f25c218ea260f51bc824f",
+          "size": 10886,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            },
+            "valenced.settings.plugins": {
+              "version": "*"
+            }
+          }
+        }
+      }
     }
   }
 }

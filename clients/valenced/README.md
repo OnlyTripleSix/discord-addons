@@ -14,6 +14,9 @@ Add this repository URL in Valenced's plugin manager:
 | Fuck your suggestion | 0.1.0 | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.no-suggested-channels@0.1.0.zip) · [Guide](plugins/no-suggested-channels/README.md) |
 
 Fuck your suggestion removes Suggested channel sections across servers while keeping manually selected channels and server preferences intact. Enable it and forget about it; no settings or Developer Mode required. Disable it to restore native behavior. The final beta was confirmed working on-device.
+| Six's QoL | 0.1.0-beta19 | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta19.zip) · [Guide](plugins/six-qol/README.md) |
+
+Six's QoL is a development beta offering Strict Category Collapse and local custom channel/category hiding. Features have independent toggles, with account- and server-specific visibility management, searchable nested menus and temporary reveal. No Developer Mode required. Beta19 fixes unexpected settings navigation resets and category headers remaining visible. Incoming mention behavior is still pending live verification. See the [feature guide](plugins/six-qol/README.md).
 
 AutoConvert provides configurable two-way conversions for explicitly saved friends, including native Discord timestamps, regional measurements, and optional exchange rates. See the [setup and feature guide](plugins/autoconvert/README.md). Developer Mode is not required by AutoConvert; Settings Pins 0.1.4 needs it for initial discovery of AutoConvert.
 
