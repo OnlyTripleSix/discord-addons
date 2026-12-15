@@ -30,7 +30,7 @@ Add this URL to Valenced's plugin repositories:
 | **Hidden Channels** | **0.1.0** | Show hidden channel rows and names available in Discord's local data. | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.hidden-channels@0.1.0.zip) |
 | **AutoConvert** | **0.1.0-beta17** | Friend-specific time, unit and currency conversions with local previews and optional outgoing sharing. | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.autoconvert@0.1.0-beta17.zip) · [Guide](clients/valenced/plugins/autoconvert/README.md) |
 | **Fuck your suggestion** | **0.1.0** | Removes Suggested channels across servers without changing your selected channels. | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.no-suggested-channels@0.1.0.zip) · [Guide](clients/valenced/plugins/no-suggested-channels/README.md) |
-| **Six's QoL** | **0.1.0-beta19** | Strict category collapse and custom channel/category hiding, with nested management menus (development beta). | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta19.zip) · [Guide](clients/valenced/plugins/six-qol/README.md) |
+| **Six's QoL** | **0.1.0-beta27** | Strict collapse, custom channel/category hiding, blocked/ignored message and reply filters, and optional Impulse Control. | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta27.zip) · [Guide](clients/valenced/plugins/six-qol/README.md) |
 
 [Valenced installation and usage](clients/valenced/README.md)
 

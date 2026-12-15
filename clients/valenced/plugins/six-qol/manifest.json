@@ -2,9 +2,9 @@
   "format": 1,
   "id": "dev.itstriplesix.six-qol",
   "name": "Six's QoL",
-  "description": "Strict Category Collapse and per-server custom channel hiding, with nested settings and local saved preferences. Development beta.",
+  "description": "Strict Category Collapse, Custom Channel Hiding, Advanced Block & Ignore, and optional Impulse Control with randomized challenges.",
   "author": "ItsTripleSix",
-  "version": "0.1.0-beta19",
+  "version": "0.1.0-beta27",
   "icon": "PuzzlePieceIcon",
   "dependencies": {
     "valenced.api": {

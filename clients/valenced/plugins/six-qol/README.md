@@ -1,45 +1,145 @@
 # Six's QoL
 
-**Valenced · v0.1.0-beta19 · Development beta · by ItsTripleSix**
+**Valenced for Android · v0.1.0-beta27 · Tested development beta · by ItsTripleSix**
 
-A modular collection of local Discord quality-of-life improvements. Each feature has its own settings submenu and toggle. Developer Mode is not required.
+Discord, but with a little less bullshit. Three independent quality-of-life features, clean nested settings, and an optional Impulse Control Lock for when your own curiosity is the problem. Enable what you want and leave the rest alone. No Developer Mode required.
 
-## Strict Category Collapse
+## 1. Strict Category Collapse
 
-- Prevent ordinary unread activity from forcing channels out of collapsed categories.
-- Expand categories normally to view channels and unread indicators.
-- Designed to preserve channels with mentions and the currently selected channel; the live mention exception still needs verification.
-- Existing cached lists may need an initial expand/collapse.
+Ever collapse a category because you don't want to look at it, only for Discord to shove unread channels back in your face? What the fuck was the point of collapsing it?
 
-## Custom Channel Hiding
+- Keeps ordinary unread activity from forcing channels out of collapsed categories.
+- Expand a category normally to see its channels and unread indicators.
+- Protects the currently selected channel and channels with mentions, including known thread mentions, instead of blindly removing everything.
+- Optional and independent of the other features.
 
-- Long-press a channel or category and choose Hide Channel or Hide Category.
-- Hide an entire category, including its header and children, or hide individual channels.
-- Works independently of mute settings and Discord's channel-follow preferences.
-- Local saved selections are separated by account and server.
-- Temporarily reveal hidden items without clearing selections.
-- Restore individual channels/categories or all hidden items in a server.
-- Searchable management lists and a settings-based fallback for selecting items.
-- Does not change server permissions, channel follow settings or notification preferences.
+**Collapse means collapse.** No need to mute the entire damn server just to clean up your channel list.
 
-## Settings and installation
+## 2. Custom Channel Hiding
 
-Add or refresh the Valenced plugin repository:
+Not every server is a Community server. Not every channel is worth following. And muting the entire server just to make a couple of annoying channels disappear is a ridiculous workaround.
+
+- Long-press a channel and select **Hide Channel**.
+- Long-press a category and select **Hide Category** to hide its header and everything inside it.
+- Hide specific channels or entire categories independently of mute status and Discord's channel-follow settings.
+- Selections are saved locally, per account and per server.
+- Search for items to hide from the settings menu if you prefer.
+- Temporarily reveal hidden items without deleting your preferences.
+- Restore individual channels, entire categories, or everything hidden in a server.
+- Restoring a category doesn't automatically restore channels you individually hid inside it.
+
+No changes to server permissions, notifications, or who can access a channel. This is a local visibility feature. Your channel list, your rules.
+
+## 3. Advanced Block & Ignore
+
+Ever block or ignore someone and Discord leaves that stupid little **"1 blocked message"** or **"1 ignored message"** box? You click it anyway because you can't help being curious, and suddenly you're reading the shit you blocked them to avoid.
+
+Maybe you've already found one of the other great message-hiding plugins, but someone replies to a blocked message. Now you're seeing half a conversation, wondering what the hell the other person said, and the curiosity starts all over again.
+
+This feature gives you four independent controls:
+
+| Setting | What disappears |
+| --- | --- |
+| **Hide blocked** | Messages by blocked users, including their blocked-message placeholders. |
+| **Hide replies to blocked** | Other people's direct replies to blocked users, when the original author can be identified. |
+| **Hide ignored** | Messages by ignored users, including their ignored-message placeholders. |
+| **Hide replies to ignored** | Other people's direct replies to ignored users, when the original author can be identified. |
+
+No manual user lists. The plugin automatically uses the active Discord account's blocked and ignored relationships. Switch accounts and it uses that account's relationships and saved filter preferences.
+
+All four switches can be configured together. Select **Save changes**, then **Restart after saving** once, or force-close and reopen Discord. You do not need to restart after every single switch.
+
+Want to hide messages but keep replies? Fine. Want to hide the entire mess? Turn on all four. The choice is yours.
+
+### Impulse Control Lock — can't keep your fucking hands off it?
+
+You blocked them for a reason. Yet here you are, hovering over the setting to turn the filter off because you just *have* to know what they're saying.
+
+**Congratulations. Your own curiosity is now the final boss.**
+
+Impulse Control is an optional, self-imposed lock. Configure your filters, save them, restart, and then enable the lock. All four filter controls are protected until you deliberately unlock them. On supported Valenced builds, the ordinary Six's QoL plugin card is removed from the plugin manager and replaced with a dedicated **Six's QoL (locked)** settings shortcut. So no easy little off-switch just because your brain decided it needs a fresh serving of drama.
+
+You can still use Strict Category Collapse and Custom Channel Hiding normally. The lock doesn't hold the unrelated features hostage.
+
+#### How to unlock
+
+Three different, randomly generated challenges stand between you and your bad decisions. No fixed password. No memorized question bank. No simply closing the screen to reroll the tasks.
+
+The challenge pool contains:
+
+| Challenge | What you have to do |
+| --- | --- |
+| Arithmetic | Work out a moderately annoying multiplication-and-subtraction problem. |
+| Memory | Memorize six characters shown for eight seconds, then reproduce them. |
+| Reverse sequence | Type a nine-character string backward. |
+| Number sorting | Sort eight distinct numbers from smallest to largest. |
+| Pattern recognition | Work out the next number in a sequence with increasing gaps. |
+| Transcription | Type a randomized 32-character string. |
+| Symbol matching | Find every matching character in a shuffled grid. |
+| Sequential tapping | Tap twelve numbers in order while their positions are shuffled. |
+
+Fail arithmetic? The next attempt excludes arithmetic. The selection system also reduces the chance of types you've repeatedly failed. It's supposed to be inconvenient, not an IQ exam. There is no countdown forcing you to submit an answer; the memory task has a display timer, and you can view the same sequence again.
+
+- Complete all three tasks, request the unlock, wait **30 seconds**, then confirm.
+- Wrong answer? Wait **15 seconds** before the next attempt, which gets a fresh mix excluding the last failed type.
+- Fail five attempts? You're eligible for the timed fallback after **60 seconds**. Request the unlock and wait the additional **30 seconds** before confirming.
+- Even deliberately failing five attempts costs at least **2 minutes 30 seconds** of enforced waiting, plus the time you spend interacting.
+- Leaving an unfinished challenge keeps the same challenge available to resume. Restarting Discord does not intentionally reset the saved lock, challenge progress, failure count or cooldowns.
+
+The goal is to make reading that drama feel like more fucking work than it's worth. If you genuinely need to unlock, you can. It's a speed bump, not a prison sentence.
+
+#### Impulse Control Statistics — your personal bullshit counter
+
+Your account has a local scoreboard for the ongoing battle between curiosity and common sense:
+
+- Times unlocked
+- Challenge attempts started
+- Attempts paused
+- Failed attempts
+- Timed fallback unlocks
+- Current locked streak
+- Longest locked streak
+- Total time locked
+
+Unlocks are counted regardless of the reason; the plugin doesn't pretend to know whether you had a good reason or just wanted to snoop. Stats are account-specific and stored locally. Unlock before resetting them.
+
+### Installation and settings
+
+Add or refresh this URL in Valenced's plugin repositories:
+
 `https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/index.json`
 
-Or [download the beta19 ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta19.zip) and install using Valenced's plugin manager.
+Or [download the beta27 ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta27.zip) and install it through Valenced's plugin manager.
 
-Open Six's QoL settings, choose Strict Category Collapse or Custom Channel Hiding, and enable the features you want. Both default to off on a fresh install. Existing beta17–19 preferences are retained as supported by the package.
+1. Install or update Six's QoL and open its settings.
+2. Enable whichever channel features you want.
+3. Open **Advanced Block & Ignore**, choose the four filters, save, and restart once.
+4. Check that your filters behave as intended.
+5. Optionally enable **Impulse Control Lock** after the filters are active. At least one filter must be enabled.
 
-For custom hiding, use Custom Channel Hiding → Manage hidden servers → server → Hidden categories or Hidden channels. To restore everything for one server, use its restore action. If a cached channel list does not update, switch servers or restart Discord.
+On a fresh install the features and filters are off. The lock is opt-in. Existing compatible preferences and the plugin ID are retained. If coming from experimental beta20–24, reselect the four filters in this build; their experimental storage and lock state are not reused.
 
-## Beta19 changes and known limitations
+For hidden channel management: **Custom Channel Hiding → Manage hidden servers → server → Hidden categories / Hidden channels**. Use temporary reveal to inspect without clearing your saved rules.
 
-- Fixed unexpected settings navigation resets caused by ordinary user-state changes.
-- Fixed hidden category headers remaining visible after their children were hidden.
-- Both fixes were confirmed working by the device tester. Strict collapse and custom hiding are the current development baseline.
-- A short additional startup delay was observed; its cause has not been verified.
-- Incoming mention behavior in collapsed categories remains to be verified on-device.
-- This is a development beta, not a final stable release. Disable the affected feature if a client update causes incompatibility.
+When the ordinary plugin card is hidden by the lock, use the **Six's QoL (locked)** shortcut in Valenced settings. If that supported settings API is unavailable, the lock protects the four in-plugin controls but may not hide the manager card. The lock is not a security boundary: emergency Recovery Mode, uninstalling outside the normal guarded controls, or deliberately clearing app/plugin data can bypass it. Use it on your own account, not as an access restriction for someone else.
+
+### Compatibility and limitations
+
+- The beta27 package was tested on an actual Android device, with all three features and the lock reported working. It remains a beta, not a guarantee of compatibility with every Discord/Valenced version.
+- Advanced Block & Ignore filters server message rows, not DMs. It does not change Discord relationships or delete messages on the server.
+- Direct replies may briefly appear until Discord loads their referenced author or regenerates the chat rows. Unidentified references and uncertain/mixed placeholder groups are kept visible rather than risking removal of unrelated messages.
+- Existing cached channel lists may need an expand/collapse, server switch or restart before reflecting visibility changes.
+- Live mention protection was designed into Strict Category Collapse; the dedicated incoming-mention edge case has not been separately verified.
+- A short startup delay has been observed. No specific cause or performance guarantee has been established.
+- If using another blocked-message hiding plugin, disable overlapping filtering while testing Six's QoL to avoid conflicting hooks.
+- The lock does not prevent emergency recovery, and must not be relied upon as tamper-proof security.
+
+### What's new since beta19
+
+- Advanced Block & Ignore: four independent filters, automatic relationship detection, account-specific configuration, saved changes and a single restart.
+- Integrated the independently device-tested message-row filtering method; added a bounded in-memory author lookup cache.
+- Added Impulse Control with eight randomized challenge types, adaptive selection, persistent cooldowns, statistics and supported plugin-manager protection.
+- Preserved the existing channel features and nested settings.
+- Previous beta19 package remains available through the repository catalog for rollback.
 
 MIT License. Author: ItsTripleSix.
