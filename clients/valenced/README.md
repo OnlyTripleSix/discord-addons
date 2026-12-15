@@ -12,12 +12,12 @@ Add this repository URL in Valenced's plugin manager:
 | Hidden Channels | 0.1.0 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.hidden-channels@0.1.0.zip) |
 | AutoConvert | 0.1.0-beta17 | [ZIP](https://github.com/OnlyTripleSix/discord-addons/releases/download/plugins-2026.11.07/dev.itstriplesix.autoconvert@0.1.0-beta17.zip) · [Guide](plugins/autoconvert/README.md) |
 | Fuck your suggestion | 0.1.0 | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.no-suggested-channels@0.1.0.zip) · [Guide](plugins/no-suggested-channels/README.md) |
-| Six's QoL | 0.1.0-beta27 | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta27.zip) · [Guide](plugins/six-qol/README.md) |
+| Six's QoL | 0.1.0-beta30 | [ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta30.zip) · [Guide](plugins/six-qol/README.md) |
 
 Fuck your suggestion removes Suggested channel sections across servers while keeping manually selected channels and server preferences intact. Enable it and forget about it; no settings or Developer Mode required. Disable it to restore native behavior. The final beta was confirmed working on-device.
 
 
-**Six's QoL:** Collapse means collapse. Hide channels or entire categories, remove blocked/ignored messages and their replies independently, and optionally lock the filters behind randomized challenges. Can't keep your fucking hands off the drama? Impulse Control makes disabling the filters more work than it's worth. Includes account-specific preferences, adaptive challenges, persistent cooldowns and local statistics. No Developer Mode required. See the [full feature guide](plugins/six-qol/README.md) for setup and limitations.
+**Six's QoL:** Collapse means collapse. Hide channels or entire categories, remove blocked/ignored messages and their replies independently, and optionally lock the filters behind randomized challenges. Can't keep your fucking hands off the drama? Impulse Control makes disabling the filters more work than it's worth. Includes account-specific preferences, adaptive challenges, persistent cooldowns and local statistics. Beta30 adds automatic collapse recovery, faster readiness-checked hiding startup, and scoped local refreshes when hiding or restoring items. No Developer Mode required. See the [full feature guide](plugins/six-qol/README.md) for setup and limitations.
 
 AutoConvert provides configurable two-way conversions for explicitly saved friends, including native Discord timestamps, regional measurements, and optional exchange rates. See the [setup and feature guide](plugins/autoconvert/README.md). Developer Mode is not required by AutoConvert; Settings Pins 0.1.4 needs it for initial discovery of AutoConvert.
 

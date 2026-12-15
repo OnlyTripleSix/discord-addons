@@ -31,9 +31,13 @@
   }
   function createTrial(c,target,patcher,proto){
     let active=true;const undo=[], touched=new WeakMap(), tracked=new Set(), seen=new WeakSet();
+    const S=c.stores;
+    let categoryProto=Object.getPrototypeOf(target.cat),owner=null,needsValidation=false,failures=0,pauseUntil=0,lastError='none';
+    function noteError(e){stats.errors++;lastError=String(e?.name||'Error').slice(0,40);}
+    function clearFailure(){failures=0;pauseUntil=0;}
     const weak=typeof WeakRef==='function';
     const deref=rec=>weak?rec.ref.deref():rec.ref;
-    const stats={calls:0,guildCalls:0,models:0,targetCalls:0,expanded:0,cached:0,unknown:0,protected:0,changed:0,restored:0,errors:0,capped:0};
+    const stats={calls:0,guildCalls:0,models:0,targetCalls:0,expanded:0,cached:0,unknown:0,protected:0,changed:0,restored:0,errors:0,capped:0,transitions:0,switches:0,readFailures:0,paused:0,revalidated:0};
     const shapes=new Set();
     function restore(row,rec){
       if(row.category && rowId(row)===rec.id && parentId(row)===rec.parent && row.renderLevel===3&&writable(row,'renderLevel')){row.renderLevel=4;stats.restored++;}
@@ -47,20 +51,34 @@
     function process(result,args){
       if(!active)return;
       stats.calls++;
+      // Read live stores on every pass. During account/server transitions, leave native rows alone.
+      const nextOwner=snow(safe(()=>S.UserStore.getCurrentUser().id));
+      if(!nextOwner){stats.transitions++;return;}
+      if(owner!==null&&nextOwner!==owner){stats.switches++;needsValidation=true;clearFailure();}
+      owner=nextOwner;
+      if(Date.now()<pauseUntil){stats.paused++;return;}
       const model=result?.guildChannels??result;
       if(!obj(model?.categories)){stats.unknown++;return;}
       const guild=snow(model.id)||snow(args?.[0]);
-      const current=snow(c.stores.SelectedGuildStore?.getGuildId?.())||snow(c.stores.SelectedGuildStore?.getLastSelectedGuildId?.());
+      const current=snow(safe(()=>S.SelectedGuildStore.getGuildId()))||snow(safe(()=>S.SelectedGuildStore.getLastSelectedGuildId()));
       if(!guild||guild!==current)return;
       stats.guildCalls++;
       if(!seen.has(model)){seen.add(model);stats.models++;}
-      const selected=snow(c.stores.SelectedChannelStore?.getChannelId?.());
-      if(!selected)return;
+      const selected=snow(safe(()=>S.SelectedChannelStore.getChannelId()));
+      const read=safe(()=>S.ReadStateStore);
+      if(!selected||typeof read?.getMentionCount!=='function'){stats.transitions++;return;}
       const slots=['rows','sections','allChannelsById'];
       const excluded=new Set([model.noParentCategory,model.recentsCategory,model.favoritesCategory,model.voiceChannelsCategory,model.guildActionSection,model.channelNoticeSection]);
       const fresh=slots.every(k=>Object.prototype.hasOwnProperty.call(model,k)&&model[k]===null);
-      for(const [catId,cat] of entries(model.categories)){
-        if(!snow(catId)||!obj(cat)||Object.getPrototypeOf(cat)!==Object.getPrototypeOf(target.cat)||excluded.has(cat))continue;
+      const categories=entries(model.categories);
+      // Never force a cache refresh. Revalidate the native category type on a fresh model after an account switch.
+      if(needsValidation||!categories.some(([id,cat])=>snow(id)&&obj(cat)&&!excluded.has(cat)&&Object.getPrototypeOf(cat)===categoryProto)){
+        if(!fresh){stats.cached++;return;}
+        const verified=choose({model});if(!verified){stats.unknown++;return;}
+        categoryProto=Object.getPrototypeOf(verified.cat);needsValidation=false;stats.revalidated++;
+      }
+      for(const [catId,cat] of categories){
+        if(!snow(catId)||!obj(cat)||Object.getPrototypeOf(cat)!==categoryProto||excluded.has(cat)||typeof cat.isCollapsed!=='boolean'||typeof cat.getShownChannelIds!=='function')continue;
         stats.targetCalls++;
         const shape=slots.map(k=>k+':'+(model[k]===null?'null':Array.isArray(model[k])?'array':typeof model[k])).join(', ')+', shown:'+(cat.shownChannelIds===null?'null':Array.isArray(cat.shownChannelIds)?'array':typeof cat.shownChannelIds);
         if(shapes.size<6)shapes.add(shape);
@@ -72,13 +90,15 @@
           if(rec){
             if(row.renderLevel!==3){touched.delete(row);tracked.delete(rec);}
             else {
-              let protect=true;try{const id=rowId(row);const threads=row.threadIds==null?[]:[...row.threadIds];protect=!id||id===selected||c.read.getMentionCount(id)!==0||!Number.isInteger(row.threadCount)||row.threadCount<0||row.threadCount>threads.length||threads.some(t=>!snow(t)||t===selected||c.read.getMentionCount(t)!==0);}catch(_){}
+              let protect=true;try{const id=rowId(row);const threads=row.threadIds==null?[]:[...row.threadIds];protect=!id||id===selected||read.getMentionCount(id)!==0||!Number.isInteger(row.threadCount)||row.threadCount<0||row.threadCount>threads.length||threads.some(t=>!snow(t)||t===selected||read.getMentionCount(t)!==0);}catch(e){stats.readFailures++;noteError(e);}
               if(protect)restore(row,rec);
               continue;
             }
           }
           if(row.renderLevel!==4)continue;
-          if(!eligible(row,selected,c.read)){stats.protected++;continue;}
+          // One unavailable mention lookup must not abort the other rows or detach the hook.
+          let canHide=false;try{canHide=eligible(row,selected,read);}catch(e){stats.readFailures++;noteError(e);}
+          if(!canHide){stats.protected++;continue;}
           makeRoom();
           const entry={ref:weak?new WeakRef(row):row,id:rowId(row),parent:catId};
           row.renderLevel=3;touched.set(row,entry);tracked.add(entry);stats.changed++;
@@ -88,13 +108,13 @@
     function start(){
       try{for(const key of ['getGuild','getGuildChannelRowsOnly']){
         if(typeof proto?.[key]!=='function')continue;
-        const cancel=patcher.instead(proto,key,function(args,original){const result=Reflect.apply(original,this,args);if(active)try{process(result,args);}catch(_){stats.errors++;if(stats.errors>=3){active=false;setTimeout(stop,0);}}return result;});
+        const cancel=patcher.instead(proto,key,function(args,original){const result=Reflect.apply(original,this,args);if(active)try{process(result,args);if(Date.now()>=pauseUntil)clearFailure();}catch(e){noteError(e);failures++;if(failures>=3){pauseUntil=Date.now()+Math.min(15000,2000*Math.pow(2,Math.min(3,failures-3)));}}return result;});
         if(typeof cancel!=='function')throw Error('No unpatch callback for '+key);undo.push(cancel);
       }if(!undo.length)throw Error('No compatible guild-list getter.');}catch(e){stop();throw e;}
     }
     function stop(){active=false;for(const cancel of undo.splice(0).reverse())try{cancel();}catch(_){stats.errors++;}
       for(const rec of tracked)try{const row=deref(rec);if(row)restore(row,rec);}catch(_){stats.errors++;}tracked.clear();}
-    function report(){return ['Strict collapse '+(active?'active':'stopped'),'Getter calls: '+stats.calls,'Current-server reads: '+stats.guildCalls,'Distinct models: '+stats.models,'Category reads: '+stats.targetCalls,'Expanded reads: '+stats.expanded,'Skipped cached reads: '+stats.cached,'Unknown reads: '+stats.unknown,'Protected/skipped: '+stats.protected,'Levels changed: '+stats.changed,'Levels restored: '+stats.restored,'Tracking evictions: '+stats.capped,'Errors: '+stats.errors,'Cache shapes: '+([...shapes].join(' | ')||'none')].join('\n');}
+    function report(){return ['Strict collapse '+(active?'active':'stopped'),'Getter calls: '+stats.calls,'Current-server reads: '+stats.guildCalls,'Distinct models: '+stats.models,'Category reads: '+stats.targetCalls,'Expanded reads: '+stats.expanded,'Skipped cached reads: '+stats.cached,'Unknown reads: '+stats.unknown,'Protected/skipped: '+stats.protected,'Levels changed: '+stats.changed,'Levels restored: '+stats.restored,'Tracking evictions: '+stats.capped,'Account changes: '+stats.switches,'Transition skips: '+stats.transitions,'Category type revalidations: '+stats.revalidated,'Mention lookup failures: '+stats.readFailures,'Temporary backoff skips: '+stats.paused,'Retry backoff: '+Math.max(0,Math.ceil((pauseUntil-Date.now())/1000))+'s','Errors: '+stats.errors,'Last error type: '+lastError,'Cache shapes: '+([...shapes].join(' | ')||'none')].join('\n');}
     return {start,stop,report,stats,get active(){return active;}};
   }
   function findProto(){const f=valenced.modules.finders;const filter=f.filters.createFilterGenerator(function([],id,exp){return !valenced.modules.metro.isModuleExportBad(exp)&&typeof exp?.default==='function'&&typeof exp.default.prototype?.getGuild==='function'&&typeof exp.default.prototype?.getGuildChannelRowsOnly==='function';},()=> 'itstriplesix.six-qol.fresh-model.v17',f.filters.FilterScopes.Initialized)();return f.lookupModule(filter,{initialize:false,returnNamespace:true})[0]?.default?.prototype;}
@@ -111,8 +131,22 @@
     }catch(e){last='Waiting for a compatible server: '+(e?.message||'API unavailable');return false;}
   }
   // Never touch Discord APIs synchronously during plugin initialization.
-  function schedule(delay=2000,remaining=15){cancelTimer();if(!alive||!enabled)return;timer=setTimeout(()=>{timer=null;if(!activate()&&remaining>0)schedule(4000,remaining-1);},delay);}
+  function schedule(delay=2000){cancelTimer();if(!alive||!enabled)return;timer=setTimeout(()=>{timer=null;if(!activate())schedule(Math.min(30000,Math.max(4000,delay*2)));},delay);}
   function status(){return runtime?runtime.report():last;}
+  function voicePreviewReport(){try{
+    const {model:m}=getContext(stores());
+    const fields=o=>obj(o)?Object.keys(o).filter(k=>/^[A-Za-z_$][\w$]*$/.test(k)&&/voice|active|preview|row|shown|opt|collaps|render|member|participant|connect|state/i.test(k)).slice(0,16).join(', ')||'none':'none';
+    const categories=entries(m.categories).filter(([id,cat])=>snow(id)&&obj(cat)&&cat.isCollapsed===true);
+    const voiceRows=cat=>entries(cat?.channels).map(([,r])=>r).filter(r=>[2,13].includes(r?.record?.type));
+    const levelSummary=rs=>{const counts={};for(const r of rs){const l=Number.isInteger(r?.renderLevel)?String(r.renderLevel):'unknown';counts[l]=(counts[l]??0)+1;}return JSON.stringify(counts);};
+    const normal=categories.flatMap(([,cat])=>voiceRows(cat));const synthetic=voiceRows(m.voiceChannelsCategory);
+    const sample=categories.find(([,cat])=>voiceRows(cat).length)?.[1];
+    const selected=m.optedInChannels,kind=selected instanceof Map?'Map':selected instanceof Set?'Set':Array.isArray(selected)?'Array':obj(selected)?'object':typeof selected;
+    const cached=Array.isArray(m.rows)?m.rows:[];const shapes=new Set();
+    for(const r of cached.slice(0,500)){if(!obj(r))continue;const keys=fields(r);if(keys!=='none'&&shapes.size<5)shapes.add(keys);}
+    return ['Voice preview diagnostic (read-only)','Opt-in enabled: '+String(m.optInEnabled===true),'Opt-in collection: '+kind,'Collapsed categories: '+categories.length,'Voice rows in collapsed categories: '+normal.length,'Normal voice render levels: '+levelSummary(normal),'Synthetic voice rows: '+synthetic.length,'Synthetic voice render levels: '+levelSummary(synthetic),'Category fields: '+fields(sample),'Voice row fields: '+fields(normal[0]??synthetic[0]),'Model fields: '+fields(m),'Cached row count: '+cached.length,'Cached row shapes: '+([...shapes].join(' | ')||'none')].join('\n');
+  }catch(_){return 'Voice preview model unavailable. Open the affected server and try again.';}}
+
   async function toggle(value){
     if(!alive||!ready||!ctxRef)return;
     enabled=value===true;
@@ -137,15 +171,51 @@
     const gs=hidden[owner]??(hidden[owner]={});const item=gs[g]??(gs[g]={name:guildName(g),channels:{},categories:{}});
     if(remove)delete item[kind][id];else item[kind][id]=String(name||'Unknown channel').slice(0,120);
     if(!Object.keys(item.channels).length&&!Object.keys(item.categories).length)delete gs[g];if(!Object.keys(gs).length)delete hidden[owner];
-    hideRuntime?.restoreAll();persist();return true;
+    refreshHidden(g,owner);persist();return true;
   }
-  function restoreGuild(g,owner=account()){if(!owner||owner!==account()||!snow(g))return;delete hidden[owner]?.[g];hideRuntime?.restoreAll();persist();}
+  function restoreGuild(g,owner=account()){if(!owner||owner!==account()||!snow(g))return;delete hidden[owner]?.[g];refreshHidden(g,owner);persist();}
   function createHiding(patcher,proto,S,getList){
-    let live=true,lastOwner=null;const undo=[],tracked=new Map(),ordered=new Map();let errors=0,changes=0,categoryChanges=0,cached=0,calls=0,orderSkips=0;const orderShapes=new Set(),MAX=4096;
-    function restoreAll(){for(const [row,r] of tracked){try{if(row.renderLevel===1&&rowId(row)===r.id&&writable(row,'renderLevel'))row.renderLevel=r.level;}catch(_){}}tracked.clear();for(const [m,r] of ordered)try{if(m.sortedNamedCategories===r.applied&&r.applied.length===r.expected.length&&r.applied.every((x,i)=>x===r.expected[i]))Object.defineProperty(m,'sortedNamedCategories',r.descriptor);}catch(_){}ordered.clear();}
+    let live=true,lastOwner=null;const undo=[],tracked=new Map(),ordered=new Map(),pending=new Map();let errors=0,changes=0,categoryChanges=0,cached=0,calls=0,orderSkips=0,refreshes=0,refreshSkips=0,notifications=0,refreshNote="No local refresh requested";const orderShapes=new Set(),MAX=4096;
+    function restoreTracked(g=null){for(const [row,r] of tracked){if(g&&r.guild!==g)continue;try{if(row.renderLevel===1&&rowId(row)===r.id&&writable(row,'renderLevel'))row.renderLevel=r.level;}catch(_){}tracked.delete(row);}for(const [m,r] of ordered){if(g&&r.guild!==g)continue;try{if(m.sortedNamedCategories===r.applied&&r.applied.length===r.expected.length&&r.applied.every((x,i)=>x===r.expected[i]))Object.defineProperty(m,'sortedNamedCategories',r.descriptor);}catch(_){}ordered.delete(m);}}
+    function restoreAll(){restoreTracked();pending.clear();}
+    function currentOwner(){return snow(safe(()=>S.UserStore.getCurrentUser().id));}
+    function currentGuild(){return snow(safe(()=>S.SelectedGuildStore.getGuildId()))||snow(safe(()=>S.SelectedGuildStore.getLastSelectedGuildId()));}
+    // Only reset the exact native presentation caches already recognized by the fresh-model filter.
+    // No synthetic Discord actions, server mutations, polling, or cache changes for other guilds.
+    function cachePlan(m,g){
+      if(!obj(m?.categories)||!snow(g)||(snow(m.id)&&m.id!==g))return null;
+      const out=[],seen=new Set();
+      const isRecord=v=>obj(v)&&!Array.isArray(v)&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null||Object.getPrototypeOf(v)?.constructor?.name==='Object');
+      function add(o,k,accept){const d=Object.getOwnPropertyDescriptor(o,k);if(!d||!('value'in d)||!d.writable||!accept(d.value))return false;out.push([o,k,d.value]);return true;}
+      if(!add(m,'rows',v=>v===null||Array.isArray(v))||!add(m,'sections',v=>v===null||Array.isArray(v)||isRecord(v))||!add(m,'allChannelsById',v=>v===null||v instanceof Map||isRecord(v)))return null;
+      const cats=[...entries(m.categories).map(x=>x[1]),m.noParentCategory,m.recentsCategory,m.favoritesCategory,m.voiceChannelsCategory,m.guildActionSection,m.channelNoticeSection];
+      let count=0;for(const cat of cats){if(!obj(cat)||seen.has(cat))continue;seen.add(cat);if(typeof cat.getShownChannelIds!=='function')continue;if(!add(cat,'shownChannelIds',v=>v===null||Array.isArray(v)||v instanceof Set))return null;count++;}
+      return count?out:null;
+    }
+    function prepareRefresh(m,g,owner){
+      if(pending.get(g)!==owner||currentOwner()!==owner||currentGuild()!==g)return false;
+      pending.delete(g);const plan=cachePlan(m,g);if(!plan){restoreTracked(g);refreshSkips++;refreshNote='Unsupported cache shape — reopen server';return false;}
+      restoreTracked(g);const applied=[];
+      try{for(const [o,k,v] of plan){if(v===null)continue;o[k]=null;if(o[k]!==null)throw Error('Cache not reset');applied.push([o,k,v]);}refreshes++;refreshNote='Presentation cache reset';return true;}
+      catch(_){for(const [o,k,v] of applied.reverse())try{if(o[k]===null)o[k]=v;}catch(_){}refreshSkips++;refreshNote='Cache reset failed — reopen server';return false;}
+    }
+    function request(g,owner){
+      if(!live||!snow(g)||!owner||owner!==currentOwner())return false;
+      if(pending.size>=128&&!pending.has(g))pending.delete(pending.keys().next().value);
+      pending.set(g,owner);
+      if(currentGuild()!==g){refreshNote='Queued until server opens';return false;}
+      const store=S.ChannelListStore;if(typeof store?.getGuild!=='function'||typeof store.emitChange!=='function'){restoreTracked(g);refreshSkips++;refreshNote='Native list notification unavailable — reopen server';return false;}
+      try{const before=refreshes;const result=store.getGuild(g);if(currentOwner()!==owner||currentGuild()!==g)return false;
+        // The getter hook normally consumes the queued request. Also support a store facade returning the model directly.
+        if(pending.get(g)===owner)process(result,[g]);
+        if(refreshes===before)return false;
+        store.emitChange();notifications++;refreshNote='Local list refresh notified';return true;
+      }catch(_){refreshSkips++;refreshNote='Refresh failed — reopen server';return false;}
+    }
+    function requestAll(owner,guilds=[]){if(!owner||owner!==currentOwner())return false;const g=currentGuild(),affected=new Set([...guilds,...[...tracked.values(),...ordered.values()].map(r=>r.guild)]);for(const id of affected)if(id!==g)request(id,owner);return g?request(g,owner):false;}
     // Only omit explicitly saved categories from the native ordered presentation list.
     // Keep the category map, child records, row arrays and section caches intact.
-    function hideHeaders(m,normal,targets){
+    function hideHeaders(m,normal,targets,g){
       if(!targets.size)return;
       const d=Object.getOwnPropertyDescriptor(m,'sortedNamedCategories'),raw=m.sortedNamedCategories;
       const shape=Array.isArray(raw)?'array:'+([...new Set(raw.slice(0,8).map(x=>Array.isArray(x)?'tuple':obj(x)?'object':typeof x))].join(',')||'empty'):raw===null?'null':typeof raw;
@@ -166,30 +236,31 @@
       if(next.length===raw.length){if(!ordered.has(m))orderSkips++;return;}
       if(ordered.size>=512&&!ordered.has(m)){orderSkips++;return;}
       const prev=ordered.get(m);const descriptor=prev&&raw===prev.applied?prev.descriptor:d;
-      try{m.sortedNamedCategories=next;if(m.sortedNamedCategories===next){ordered.set(m,{descriptor,applied:next,expected:next.slice()});categoryChanges+=raw.length-next.length;}}catch(_){orderSkips++;}
+      try{m.sortedNamedCategories=next;if(m.sortedNamedCategories===next){ordered.set(m,{descriptor,applied:next,expected:next.slice(),guild:g});categoryChanges+=raw.length-next.length;}}catch(_){orderSkips++;}
     }
-    function process(result,args){calls++;const owner=snow(safe(()=>S.UserStore.getCurrentUser().id));if(owner!==lastOwner){restoreAll();lastOwner=owner;}if(!owner)return;const m=result?.guildChannels??result;if(!obj(m?.categories))return;const g=snow(m.id)||snow(args?.[0]);const cur=snow(safe(()=>S.SelectedGuildStore.getGuildId()))||snow(safe(()=>S.SelectedGuildStore.getLastSelectedGuildId()));if(!g||g!==cur)return;const list=getList(g);if(!list)return;if(!['rows','sections','allChannelsById'].every(k=>Object.prototype.hasOwnProperty.call(m,k)&&m[k]===null)){cached++;return;}
+    function process(result,args){calls++;const owner=snow(safe(()=>S.UserStore.getCurrentUser().id));if(owner!==lastOwner){restoreAll();lastOwner=owner;}if(!owner)return;const m=result?.guildChannels??result;if(!obj(m?.categories))return;const g=snow(m.id)||snow(args?.[0]);const cur=snow(safe(()=>S.SelectedGuildStore.getGuildId()))||snow(safe(()=>S.SelectedGuildStore.getLastSelectedGuildId()));if(!g||g!==cur)return;if(pending.get(g)===owner)prepareRefresh(m,g,owner);const list=getList(g);if(!list)return;if(!['rows','sections','allChannelsById'].every(k=>Object.prototype.hasOwnProperty.call(m,k)&&m[k]===null)){cached++;return;}
       const normal=entries(m.categories).filter(([k,c])=>snow(k)&&obj(c));const excluded=new Set([m.recentsCategory,m.favoritesCategory,m.voiceChannelsCategory,m.guildActionSection,m.channelNoticeSection]);
       const targets=new Set();const work=[...normal];if(obj(m.noParentCategory))work.push([null,m.noParentCategory]);for(const synthetic of [m.recentsCategory,m.favoritesCategory,m.voiceChannelsCategory])if(obj(synthetic))work.push([null,synthetic]);
       for(const [catId,cat] of work){if(!obj(cat)||cat.shownChannelIds!==null||typeof cat.getShownChannelIds!=='function')continue;const real=catId&&!excluded.has(cat);const hideCat=!!(real&&Object.prototype.hasOwnProperty.call(list.categories,catId));let matched=0,unmatched=0;
-        for(const [key,row] of entries(cat.channels)){if(!obj(row)||row.category!==cat||rowId(row)!==snow(key)||row.record?.type===4){unmatched++;continue;}const id=rowId(row),parent=parentId(row);if(real&&parent!==catId){unmatched++;continue;}const manual=Object.prototype.hasOwnProperty.call(list.channels,id)||!!(parent&&Object.prototype.hasOwnProperty.call(list.categories,parent));if(!manual){unmatched++;continue;}matched++;if(![2,3,4].includes(row.renderLevel)||!writable(row,'renderLevel'))continue;if(tracked.size>=MAX)continue;const old=tracked.get(row);if(!old||row.renderLevel!==1)tracked.set(row,{id,level:row.renderLevel});row.renderLevel=1;changes++;}
+        for(const [key,row] of entries(cat.channels)){if(!obj(row)||row.category!==cat||rowId(row)!==snow(key)||row.record?.type===4){unmatched++;continue;}const id=rowId(row),parent=parentId(row);if(real&&parent!==catId){unmatched++;continue;}const manual=Object.prototype.hasOwnProperty.call(list.channels,id)||!!(parent&&Object.prototype.hasOwnProperty.call(list.categories,parent));if(!manual){unmatched++;continue;}matched++;if(![2,3,4].includes(row.renderLevel)||!writable(row,'renderLevel'))continue;if(tracked.size>=MAX)continue;const old=tracked.get(row);if(!old||row.renderLevel!==1)tracked.set(row,{id,level:row.renderLevel,guild:g});row.renderLevel=1;changes++;}
         if(hideCat&&unmatched===0&&matched===entries(cat.channels).length&&entries(cat.channels).every(([,r])=>r.renderLevel===1))targets.add(catId);
       }
-      hideHeaders(m,normal,targets);
+      hideHeaders(m,normal,targets,g);
     }
     function start(){try{const onUser=()=>{const a=snow(safe(()=>S.UserStore.getCurrentUser().id));if(a!==lastOwner){restoreAll();lastOwner=a;}};lastOwner=snow(safe(()=>S.UserStore.getCurrentUser().id));if(typeof S.UserStore?.addChangeListener==='function'&&typeof S.UserStore?.removeChangeListener==='function'){S.UserStore.addChangeListener(onUser);undo.push(()=>S.UserStore.removeChangeListener(onUser));}for(const k of ['getGuild','getGuildChannelRowsOnly']){if(typeof proto?.[k]!=='function')continue;const cancel=patcher.instead(proto,k,function(args,original){const result=Reflect.apply(original,this,args);if(live)try{process(result,args);}catch(_){if(++errors>=3){live=false;setTimeout(stop,0);}}return result;});if(typeof cancel!=='function')throw Error('No cleanup');undo.push(cancel);}if(typeof proto?.getGuild!=='function'&&typeof proto?.getGuildChannelRowsOnly!=='function')throw Error('No getter');}catch(e){stop();throw e;}}
     function stop(){live=false;for(const f of undo.splice(0).reverse())try{f();}catch(_){}restoreAll();}
-    return {start,stop,restoreAll,process,report:()=>`Getter calls: ${calls}\nHidden row changes: ${changes}\nCategory headers omitted from order: ${categoryChanges}\nUnrecognized/unchanged category order: ${orderSkips}\nOrder shapes: ${[...orderShapes].join(' | ')||'none'}\nCached models skipped: ${cached}\nErrors: ${errors}`,get active(){return live;}};
+    return {start,stop,restoreAll,request,requestAll,process,report:()=>`Getter calls: ${calls}\nHidden row changes: ${changes}\nCategory headers omitted from order: ${categoryChanges}\nUnrecognized/unchanged category order: ${orderSkips}\nOrder shapes: ${[...orderShapes].join(' | ')||'none'}\nCached models skipped: ${cached}\nLocal cache refreshes: ${refreshes}\nList notifications: ${notifications}\nRefresh skips: ${refreshSkips}\nRefresh status: ${refreshNote}\nErrors: ${errors}`,get active(){return live;}};
   }
+  function refreshHidden(g=guildNow(),owner=account()){if(!g||!owner)return false;if(!hideRuntime?.active&&hideEnabled)activateHide();return hideRuntime?.request(g,owner)===true;}
   function stopHide(){if(hideTimer!==null){clearTimeout(hideTimer);hideTimer=null;}hideRuntime?.stop();hideRuntime=null;stopMenus();}
-  function activateHide(){if(!alive||!hideEnabled)return true;if(hideRuntime?.active)return true;try{const proto=findProto();if(!proto)throw Error('Open a server first');hideRuntime=createHiding(valenced.patcher,proto,stores(),g=>hideEnabled&&!reveal?currentList()[g]:null);hideRuntime.start();startMenus();hideLast='Active. Reopen or rebuild the server list to apply changes.';return true;}catch(e){hideRuntime?.stop();hideRuntime=null;hideLast='Waiting for a compatible server.';return false;}}
-  function scheduleHide(delay=4000,n=15){if(hideTimer!==null)clearTimeout(hideTimer);if(!alive||!hideEnabled)return;hideTimer=setTimeout(()=>{hideTimer=null;if(!activateHide()&&n>0)scheduleHide(4000,n-1);},delay);}
-  function toggleHide(v){hideEnabled=v===true;reveal=false;if(hideEnabled){if(!activateHide())scheduleHide();}else{stopHide();hideLast='Off. Reopen the server to restore cached rows.';}return persist();}
-  function setReveal(v){reveal=v===true;hideRuntime?.restoreAll();}
+  function activateHide(){if(!alive||!hideEnabled)return true;if(hideRuntime?.active)return true;try{const S=stores();if(!snow(safe(()=>S.UserStore.getCurrentUser().id))||typeof S.ChannelListStore?.getGuild!=='function'||typeof S.SelectedGuildStore?.getGuildId!=='function')throw Error('Discord not ready');const proto=findProto();if(!proto)throw Error('Open a server first');hideRuntime=createHiding(valenced.patcher,proto,S,g=>hideEnabled&&!reveal?currentList()[g]:null);hideRuntime.start();startMenus();hideLast='Active. Local refresh on visibility changes.';return true;}catch(e){hideRuntime?.stop();hideRuntime=null;hideLast='Waiting for a compatible server.';return false;}}
+  function scheduleHide(delay=1500){if(hideTimer!==null)clearTimeout(hideTimer);hideTimer=null;if(!alive||!hideEnabled)return;hideTimer=setTimeout(()=>{hideTimer=null;if(!activateHide())scheduleHide(Math.min(30000,Math.max(1500,delay*2)));},delay);}
+  function toggleHide(v){hideEnabled=v===true;reveal=false;if(hideEnabled){if(!activateHide())scheduleHide();else refreshHidden();}else{refreshHidden();stopHide();hideLast='Off. Reopen the server if a cached list remains.';}return persist();}
+  function setReveal(v){reveal=v===true;if(!hideRuntime?.active&&hideEnabled)activateHide();hideRuntime?.requestAll(account(),Object.keys(currentList()));}
   let menuCancel=null;const menuStats={attempts:0,added:0};
   function stopMenus(){try{menuCancel?.();}catch(_){}menuCancel=null;menuHooks=0;}
   function sheetTarget(key,props){if(typeof key!=='string'||!/channel|category/i.test(key)||/message|permission|invite|notification|settings|edit|create|delete|thread/i.test(key)||!obj(props))return null;const id=snow(props.channel?.id)||snow(props.category?.id)||snow(props.channelId)||snow(props.categoryId)||snow(props.channel_id);const rec=id&&channelRecord(id),g=recordGuild(rec),a=account();if(!id||!g||!a||g!==guildNow()||!Number.isInteger(rec?.type)||[1,3,10,11,12].includes(rec.type))return null;return {id,g,a,name:rec.name,kind:rec.type===4?'categories':'channels'};}
-  function addMenuRow(tree,t){const R=valenced.react.React,D=valenced.discord.design.Design;const Row=D.ActionSheetRow,Group=Row?.Group;if(!R.isValidElement(tree)||!Row||!Group)return tree;let done=false;const exists=!!currentList()[t.g]?.[t.kind]?.[t.id];const item=R.createElement(Row,{key:'six-qol-hide',label:exists?'Unhide '+(t.kind==='categories'?'Category':'Channel'):'Hide '+(t.kind==='categories'?'Category':'Channel'),onPress:()=>{if(t.a!==account()||!hideEnabled)return;safe(()=>valenced.discord.actions.ActionSheetActionCreators.hideActionSheet());const apply=()=>{if(changeHidden(t.g,t.kind,t.id,t.name,exists,t.a))safe(()=>valenced.discord.actions.ToastActionCreators.open('six-qol-hide',{text:'Saved. Reopen the server if the list is cached.'}));};if(!exists&&t.kind==='categories')valenced.react.ReactNative.Alert.alert('Hide category?', 'Hide this category and its channels locally?', [{text:'Cancel',style:'cancel'},{text:'Hide',onPress:apply}]);else apply();}});
+  function addMenuRow(tree,t){const R=valenced.react.React,D=valenced.discord.design.Design;const Row=D.ActionSheetRow,Group=Row?.Group;if(!R.isValidElement(tree)||!Row||!Group)return tree;let done=false;const exists=!!currentList()[t.g]?.[t.kind]?.[t.id];const item=R.createElement(Row,{key:'six-qol-hide',label:exists?'Unhide '+(t.kind==='categories'?'Category':'Channel'):'Hide '+(t.kind==='categories'?'Category':'Channel'),onPress:()=>{if(t.a!==account()||!hideEnabled)return;safe(()=>valenced.discord.actions.ActionSheetActionCreators.hideActionSheet());const apply=()=>{if(changeHidden(t.g,t.kind,t.id,t.name,exists,t.a))safe(()=>valenced.discord.actions.ToastActionCreators.open('six-qol-hide',{text:'Saved. Channel list refresh requested.'}));};if(!exists&&t.kind==='categories')valenced.react.ReactNative.Alert.alert('Hide category?', 'Hide this category and its channels locally?', [{text:'Cancel',style:'cancel'},{text:'Hide',onPress:apply}]);else apply();}});
     function walk(node,depth=0){if(depth>24||done)return node;if(Array.isArray(node)){let changed=false;const out=node.map(x=>{const n=walk(x,depth+1);if(n!==x)changed=true;return n});return changed?out:node;}if(!R.isValidElement(node))return node;const typeName=node.type?.displayName||node.type?.name||'';if(node.type===Group||typeName==='ActionSheetRowGroup'){const ch=R.Children.toArray(node.props.children);if(ch.some(x=>x?.key==='six-qol-hide')){done=true;return node;}done=true;return R.cloneElement(node,{},...ch,item);}const old=node.props?.children,next=walk(old,depth+1);return next===old?node:R.cloneElement(node,{},next);}
     const result=walk(tree);if(done)menuStats.added++;return result;}
   function wrapSheet(module,t){if(!module||!hideEnabled||!alive)return module;const R=valenced.react.React,original=module.default;function wrap(fn,depth=0){return function(props){const tree=Reflect.apply(fn,this,[props]);if(!alive||!hideEnabled||account()!==t.a)return tree;try{const actual=sheetTarget('channel',props)||t;if(actual.id!==t.id)return tree;const result=addMenuRow(tree,t);if(result!==tree)return result;const typ=tree?.type;if(depth<2&&typ!==fn&&typeof typ==='function'&&/channel|category/i.test(typ.name||typ.displayName||'')){const Inner=wrap(typ,depth+1);return R.createElement(Inner,{...tree.props,key:tree.key});}return tree;}catch(_){return tree;}};}
@@ -259,7 +330,7 @@
       }
     },{initialize:false,max:1});}catch(_){blockStats.errors++;blockStatus='Finder failed';}
   }
-  function scheduleBlock(){if(blockTimer!==null||!Object.values(blockPrefs).some(blockOn))return;blockTimer=setTimeout(()=>{blockTimer=null;startBlock();},7000);}
+  function scheduleBlock(delay=2000){if(!alive||!blockReady||blockTimer!==null||!Object.values(blockPrefs).some(blockOn)||blockWatcher||blockHooks.length)return;blockTimer=setTimeout(()=>{blockTimer=null;if(!alive||!blockReady)return;const S=safe(stores);if(snow(safe(()=>S.UserStore.getCurrentUser().id))&&typeof safe(()=>S.RelationshipStore.isBlocked)==='function'&&typeof safe(()=>S.RelationshipStore.isIgnored)==='function'&&typeof safe(()=>S.MessageStore.getMessage)==='function'&&typeof safe(()=>S.ChannelStore.getChannel)==='function')startBlock();if(!blockWatcher&&!blockHooks.length)scheduleBlock(Math.min(30000,Math.max(2000,delay*2)));},delay);}
   function stageBlock(a,k){if(!alive||!blockReady||!lockReady||lockBusy||isLocked(a)||blockBusy||!a||a!==account()||!BLOCK_KEYS.includes(k))return;const d=normalizeBlock(blockDraft(a));d[k]=!d[k];blockDrafts[a]=d;blockError='';}
   async function saveBlock(a){
     if(!alive||!blockReady||!lockReady||lockBusy||isLocked(a)||blockBusy||!a||a!==account())return false;
@@ -395,8 +466,8 @@
     const confirm=(title,body,fn)=>N.Alert.alert(title,body,[{text:'Cancel',style:'cancel'},{text:'Confirm',onPress:()=>{fn();update();}}]);
     const items=[];if(p!=='home')items.push(row('‹ Back',null,back,''));
     if(p==='home'){items.push(header("Six's QoL"),small('Small improvements to Discord.'),row('Strict Category Collapse',enabled?'Enabled':'Disabled',()=>go('strict')),row('Custom Channel Hiding',hideEnabled?'Enabled':'Disabled',()=>go('hiding')),row('Advanced Block & Ignore',blockOn(blockFor(owner))?'Enabled':'Disabled',()=>go('advanced')));}
-    if(p==='strict'){items.push(header('Strict Category Collapse'),small('Hide activity in collapsed categories. Mentions and the selected channel remain protected.'),switchRow('Enable strict collapse','Existing categories may need one expand/collapse.',enabled,toggle),row('Status / retry',runtime?.active?'Active':last,()=>{if(enabled&&!runtime?.active){stop();if(!activate())schedule();}setNotice(status());update();}));}
-    if(p==='hiding'){items.push(header('Custom Channel Hiding'),switchRow('Enable channel hiding','Hide selected channels independently of mute or unread status.',hideEnabled,toggleHide),row('Manage hidden servers',`${Object.keys(list).length} servers with saved hidden items`,()=>go('servers')));if(hideEnabled){items.push(switchRow('Temporarily reveal hidden items','Session only; your selections are kept.',reveal,v=>{setReveal(v);}),row('Hide channels or categories','Browse the last opened server as an alternative to long-press.',()=>go('browse')),row('How to use','Long-press a channel or category and choose Hide. To restore, use Manage hidden servers.',()=>N.Alert.alert('How to use','After hiding or unhiding, switch away and back, or expand/collapse the category. If still cached, restart Discord. No mute or server settings are changed.')),row('Test status',hideRuntime?.active?'Active':'Waiting',()=>{if(!hideRuntime?.active)activateHide();setNotice((hideRuntime?.report()??hideLast)+'\nMenu hook: '+menuHooks+'\nMatched sheets: '+menuStats.attempts+'\nMenu insertions: '+menuStats.added);update();}));}}
+    if(p==='strict'){items.push(header('Strict Category Collapse'),small('Hide activity in collapsed categories. Mentions and the selected channel remain protected.'),switchRow('Enable strict collapse','Existing categories may need one expand/collapse.',enabled,toggle),row('Status / retry',runtime?.active?'Active':last,()=>{if(enabled&&!runtime?.active){stop();if(!activate())schedule();}setNotice(status());update();}),row('Voice preview diagnostic','Counts and field shapes only — no names or IDs.',()=>{setNotice(voicePreviewReport());update();}));}
+    if(p==='hiding'){items.push(header('Custom Channel Hiding'),switchRow('Enable channel hiding','Hide selected channels independently of mute or unread status.',hideEnabled,toggleHide),row('Manage hidden servers',`${Object.keys(list).length} servers with saved hidden items`,()=>go('servers')));if(hideEnabled){items.push(switchRow('Temporarily reveal hidden items','Session only; your selections are kept.',reveal,v=>{setReveal(v);}),row('Hide channels or categories','Browse the last opened server as an alternative to long-press.',()=>go('browse')),row('How to use','Long-press a channel or category and choose Hide. To restore, use Manage hidden servers.',()=>N.Alert.alert('How to use','Hiding and unhiding request an immediate local list refresh. If your client cannot refresh its cached list, switch away and back or expand/collapse the category. No mute or server settings are changed.')),row('Refresh current server','Retry the local list refresh without restarting.',()=>{refreshHidden();setNotice(hideRuntime?.report()??hideLast);update();}),row('Test status',hideRuntime?.active?'Active':'Waiting',()=>{if(!hideRuntime?.active)activateHide();setNotice((hideRuntime?.report()??hideLast)+'\nMenu hook: '+menuHooks+'\nMatched sheets: '+menuStats.attempts+'\nMenu insertions: '+menuStats.added);update();}));}}
     if(p==='servers'){items.push(header('Manage hidden servers'),input('Search servers'));const rows=Object.entries(list).filter(([id,v])=>match(guildName(id)==='Server'?v.name:guildName(id))).sort((a,b)=>a[1].name.localeCompare(b[1].name));if(!rows.length)items.push(small('No matching hidden servers.'));for(const [id,v] of rows)items.push(row(guildName(id)==='Server'?v.name:guildName(id),`${count(v,'categories')} categories · ${count(v,'channels')} channels`,()=>go('guild',id)));}
     if(p==='guild'){const v=list[g];items.push(header(v?.name||'Server'),row('Hidden categories',`${count(v,'categories')} saved`,()=>go('items',g,'categories')),row('Hidden channels',`${count(v,'channels')} saved`,()=>go('items',g,'channels')),row('Restore everything in this server','Remove all saved hiding rules for this server.',()=>confirm('Restore all?','Restore all hidden channels and categories in this server?',()=>{restoreGuild(g,owner);go('servers');}), '↺',true));}
     if(p==='items'){const v=list[g]?.[kind]??{};items.push(header(kind==='categories'?'Hidden categories':'Hidden channels'),input('Search hidden items'));const rows=Object.entries(v).filter(([id,n])=>match(recordName(id,n))).sort((a,b)=>a[1].localeCompare(b[1]));if(!rows.length)items.push(small('No matching hidden items.'));for(const [id,n] of rows)items.push(row(recordName(id,n),kind==='categories'?'Restore category; individually hidden channels stay hidden.':'Restore channel',()=>{changeHidden(g,kind,id,n,true,owner);update();},'Unhide'));}
@@ -467,7 +538,7 @@
     ctx.cleanup(()=>{alive=false;ready=false;blockReady=false;lockReady=false;stopGuard();stopBlock();stopHide();stop();ctxRef=null;enabled=false;hideEnabled=false;reveal=false;});
     try{const saved=await ctx.jsonStorage.get();if(!alive||ctxRef!==ctx)return;enabled=[17,18,19,20,21,22,23,24,25].includes(saved?.configVersion)&&saved?.strictCategoryCollapse===true;hideEnabled=[18,19,20,21,22,23,24,25].includes(saved?.configVersion)&&saved?.customChannelHiding===true;hidden=cleanHidden(saved?.hidden);blockPrefs=cleanBlock(saved?.blockFiltersV26);blockReady=true;locks=cleanLocks(saved?.[LOCK_KEY]);lockReady=true;}
     catch(_){last='Could not load preference. Defaulting to off.';}
-    if(!alive||ctxRef!==ctx)return;ready=true;if(enabled){last='Enabled — waiting for Discord to initialize.';schedule(4000);}if(hideEnabled)scheduleHide(5500);if(blockReady)scheduleBlock();if(lockReady&&anyLocked())scheduleGuard();
+    if(!alive||ctxRef!==ctx)return;ready=true;if(enabled){last='Enabled — waiting for Discord to initialize.';schedule(4000);}if(hideEnabled)scheduleHide(1500);if(blockReady)scheduleBlock();if(lockReady&&anyLocked())scheduleGuard();
   },SettingsComponent:Settings});
   return exports;
 })({});

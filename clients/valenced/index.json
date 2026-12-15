@@ -271,7 +271,7 @@
       "author": "ItsTripleSix",
       "icon": "PuzzlePieceIcon",
       "channels": {
-        "latest": "0.1.0-beta27"
+        "latest": "0.1.0-beta30"
       },
       "versions": {
         "0.1.0-beta19": {
@@ -294,6 +294,22 @@
           "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta27.zip",
           "sha256": "405abb08c1c6f808d7dd1c8fbcbc3f0902ccc2634ba85d7983cce1a1893ee23e",
           "size": 20233,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            },
+            "valenced.settings.plugins": {
+              "version": "*"
+            }
+          }
+        },
+        "0.1.0-beta30": {
+          "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta30.zip",
+          "sha256": "01b0373c0738ba67c9844af69d6796f7fa11df4f95f008ea4f6b24047a8e71c7",
+          "size": 75147,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"
