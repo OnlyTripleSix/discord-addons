@@ -267,11 +267,11 @@
     },
     "dev.itstriplesix.six-qol": {
       "name": "Six's QoL",
-      "description": "Collapse means collapse. Hide unwanted channels, blocked/ignored messages and their replies. Can't keep your fucking hands off the drama? Optional Impulse Control makes you work to turn the filters off. No Developer Mode required.",
+      "description": "Collapse means collapse. Hide unwanted channels, unselected Community voice previews, blocked/ignored messages and their replies. Can't keep your fucking hands off the drama? Optional Impulse Control makes you work to turn the filters off. No Developer Mode required.",
       "author": "ItsTripleSix",
       "icon": "PuzzlePieceIcon",
       "channels": {
-        "latest": "0.1.0-beta30"
+        "latest": "0.1.0-beta37"
       },
       "versions": {
         "0.1.0-beta19": {
@@ -310,6 +310,22 @@
           "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta30.zip",
           "sha256": "01b0373c0738ba67c9844af69d6796f7fa11df4f95f008ea4f6b24047a8e71c7",
           "size": 75147,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            },
+            "valenced.settings.plugins": {
+              "version": "*"
+            }
+          }
+        },
+        "0.1.0-beta37": {
+          "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta37.zip",
+          "sha256": "197e57376a7575da74cab5d19c0ef899f117fda27a429caa2df20c4b2a312cbc",
+          "size": 30624,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"

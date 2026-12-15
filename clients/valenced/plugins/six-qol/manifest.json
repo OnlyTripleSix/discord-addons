@@ -4,7 +4,7 @@
   "name": "Six's QoL",
   "description": "Strict Category Collapse, Custom Channel Hiding, Advanced Block & Ignore, and optional Impulse Control with randomized challenges.",
   "author": "ItsTripleSix",
-  "version": "0.1.0-beta30",
+  "version": "0.1.0-beta37",
   "icon": "PuzzlePieceIcon",
   "dependencies": {
     "valenced.api": {

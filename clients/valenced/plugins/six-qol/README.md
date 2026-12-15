@@ -1,6 +1,6 @@
 # Six's QoL
 
-**Valenced for Android · v0.1.0-beta30 · Tested development beta · by ItsTripleSix**
+**Valenced for Android · v0.1.0-beta37 · Reliability overhaul · Development beta · by ItsTripleSix**
 
 Discord, but with a little less bullshit. Three independent quality-of-life features, clean nested settings, and an optional Impulse Control Lock for when your own curiosity is the problem. Enable what you want and leave the rest alone. No Developer Mode required.
 
@@ -12,7 +12,9 @@ Ever collapse a category because you don't want to look at it, only for Discord 
 - Expand a category normally to see its channels and unread indicators.
 - Protects the currently selected channel and channels with mentions, including known thread mentions, instead of blindly removing everything.
 - Optional and independent of the other features.
-- Automatically recovers from temporary processing failures and revalidates the native category structure after account changes.
+- Recovers from temporary processing failures, reattaches after account/session changes, and repairs stale channel-list caches after unread activity or server navigation.
+- Requests a scoped refresh on startup and server entry, with **Repair collapse now** as a manual fallback.
+- Optional **Hide unselected voice previews** removes identified unselected Community-server voice activity previews in collapsed categories. It applies with Strict Category Collapse enabled; selected channels, mentions and identifiable active voice connections are protected.
 
 **Collapse means collapse.** No need to mute the entire damn server just to clean up your channel list.
 
@@ -26,7 +28,9 @@ Not every server is a Community server. Not every channel is worth following. An
 - Selections are saved locally, per account and per server.
 - Search for items to hide from the settings menu if you prefer.
 - Temporarily reveal hidden items without deleting your preferences.
-- Hide, restore and reveal changes request an immediate local refresh of the affected server. Includes a manual **Refresh current server** fallback. No constant polling or server-setting changes.
+- Hide, restore and reveal changes request an immediate local refresh of the affected server. Includes a manual **Refresh current server** fallback. Recovery checks session readiness without continuously rebuilding the list or changing server settings.
+- Automatically recovers from temporary failures and session replacement. Obsolete tracked rows are cleaned up to avoid exhausting tracking capacity.
+- Restored selections are explicitly removed from saved storage, not merely from the current session.
 - Restore individual channels, entire categories, or everything hidden in a server.
 - Restoring a category doesn't automatically restore channels you individually hid inside it.
 
@@ -47,7 +51,7 @@ This feature gives you four independent controls:
 | **Hide ignored** | Messages by ignored users, including their ignored-message placeholders. |
 | **Hide replies to ignored** | Other people's direct replies to ignored users, when the original author can be identified. |
 
-No manual user lists. The plugin automatically uses the active Discord account's blocked and ignored relationships. Switch accounts and it uses that account's relationships and saved filter preferences.
+No manual user lists. The plugin automatically uses the active Discord account's blocked and ignored relationships. Switch accounts and it uses that account's relationships and saved filter preferences. Hook attachment is retried after temporary failures or session replacement.
 
 All four switches can be configured together. Select **Save changes**, then **Restart after saving** once, or force-close and reopen Discord. You do not need to restart after every single switch.
 
@@ -111,7 +115,7 @@ Add or refresh this URL in Valenced's plugin repositories:
 
 `https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/index.json`
 
-Or [download the beta30 ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta30.zip) and install it through Valenced's plugin manager.
+Or [download the beta37 ZIP](https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.six-qol@0.1.0-beta37.zip) and install it through Valenced's plugin manager.
 
 1. Install or update Six's QoL and open its settings.
 2. Enable whichever channel features you want.
@@ -127,22 +131,37 @@ When the ordinary plugin card is hidden by the lock, use the **Six's QoL (locked
 
 ### Compatibility and limitations
 
-- The beta27 baseline was tested on an actual Android device, with all three features and the lock reported working. Beta30's faster startup and local channel-list refresh were subsequently preferred by the device tester. It remains a beta, not a guarantee of compatibility with every Discord/Valenced version.
+- Beta27's original features and lock were tested on Android. Subsequent device testing identified intermittent collapse and voice-preview failures. Beta37 addresses those issues and additional reproduced defects, and passed 265 local regression assertions. Extended on-device verification of beta37 is still pending. This remains a development beta.
 - Advanced Block & Ignore filters server message rows, not DMs. It does not change Discord relationships or delete messages on the server.
 - Direct replies may briefly appear until Discord loads their referenced author or regenerates the chat rows. Unidentified references and uncertain/mixed placeholder groups are kept visible rather than risking removal of unrelated messages.
 - Hide/unhide and temporary reveal now request a scoped local channel-list refresh. If the native cache shape or notification API is unsupported, use **Custom Channel Hiding → Refresh current server**, switch servers, or expand/collapse. A restart is a last resort.
 - Live mention protection was designed into Strict Category Collapse; the dedicated incoming-mention edge case has not been separately verified.
-- Custom hiding and Advanced Block & Ignore now attempt initialization after approximately 1.5 and 2 seconds respectively, then retry with backoff if Discord is not ready. These are first-attempt times, not guaranteed completion times.
+- Strict collapse and custom hiding first attempt initialization after approximately 0.75 seconds; Advanced Block & Ignore first attempts after approximately 2 seconds. Readiness and retries determine when the features actually apply.
+- When Custom Channel Hiding is disabled, a different server's already cached presentation may retain hidden rows until Discord rebuilds its list. Switch servers or reopen Discord if necessary.
+- Voice suppression depends on recognized opt-in and voice state; unknown states are left alone rather than hiding selected or connected channels.
+- Settings writes are serialized and checked, but are not guaranteed crash-proof.
 - If using another blocked-message hiding plugin, disable overlapping filtering while testing Six's QoL to avoid conflicting hooks.
 - The lock does not prevent emergency recovery, and must not be relied upon as tamper-proof security.
 
-### Beta30: fewer restarts, less bullshit
+### Beta37: reliability overhaul — less broken shit
+
+This is the preferred replacement for beta30. No more giving up permanently because Discord had three bad reads in a row.
+
+- **Collapse and voice previews:** independent account/session recovery, startup and server-entry refresh, late unread and voice-activity repairs, stale-cache reconciliation, and bounded cleanup of obsolete tracked rows.
+- **Custom hiding:** coordinated visibility hooks, automatic recovery, scoped refreshes, tracking cleanup and correct deletion of restored items from disk.
+- **Advanced Block & Ignore:** retry failed ChatManager attachment and rebind on session replacement without changing the four independent filters.
+- **Impulse Control:** correct-answer verification after previous challenge failures, improved guard recovery, and retained cooldowns and statistics.
+- **Storage:** serialized, verified writes that preserve unrelated settings and explicitly remove stale nested hiding rules.
+- **Testing:** 265 local assertions across lifecycle, late unread activity, voice caches, server entry, combined features, storage and lock challenges; extended device testing remains pending.
+- **Known remaining issue:** cached hidden rows in other servers may persist temporarily after disabling custom hiding; they disappear on native list reconstruction.
+
+### Earlier improvements (beta28–30)
 
 - **Beta28:** strict collapse no longer permanently detaches its hook after three temporary processing failures. It checks live account and mention state, revalidates category structure and backs off before retrying unexpected errors.
 - **Beta29:** earlier readiness-checked startup attempts for channel hiding and message filtering. Added a read-only voice preview diagnostic to Strict Category Collapse.
 - **Beta30:** hide/unhide, restore and temporary reveal request a local list refresh only for the relevant server. Includes a manual refresh fallback and refresh counters under Test status.
-- The Community-server collapsed voice activity/avatar preview remains a separate unresolved issue; the diagnostic reports counts and field shapes, not names or IDs. This version does not claim to suppress it.
-- Advanced Block & Ignore and Impulse Control retain the accepted beta27 filtering and lock behavior.
+- The voice-preview diagnostic reports counts and field shapes, not names or IDs. Beta31–37 add and refine targeted suppression for identified unselected Community voice rows.
+- Beta30 retained beta27's filtering and lock behavior; beta37 adds reliability fixes.
 
 ### What's new since beta19
 
@@ -150,6 +169,6 @@ When the ordinary plugin card is hidden by the lock, use the **Six's QoL (locked
 - Integrated the independently device-tested message-row filtering method; added a bounded in-memory author lookup cache.
 - Added Impulse Control with eight randomized challenge types, adaptive selection, persistent cooldowns, statistics and supported plugin-manager protection.
 - Preserved the existing channel features and nested settings.
-- Previous beta19 and beta27 packages remain available through the repository catalog for rollback.
+- Previous beta19, beta27 and beta30 packages remain available through the repository catalog for rollback.
 
 MIT License. Author: ItsTripleSix.

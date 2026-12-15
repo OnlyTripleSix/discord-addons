@@ -29,16 +29,105 @@
       if(entries(cat.channels).some(([k,r])=>obj(r)&&r.category===cat&&parentId(r)===key&&rowId(r)===snow(k)&&writable(r,'renderLevel')&&[1,2,3,4].includes(r.renderLevel)))return {id:key,cat};
     }return null;
   }
+  function voiceOptIns(m){
+    if(m?.optInEnabled!==true||!(m.optedInChannels instanceof Set))return null;
+    const ids=new Set();for(const v of m.optedInChannels){if(!snow(v))return null;ids.add(v);}return ids;
+  }
+  function voiceCandidates(m,selected,read,S,includeCached=false){
+    const ids=voiceOptIns(m);if(!ids||!selected)return null;
+    const current=snow(safe(()=>S.UserStore.getCurrentUser().id));if(!current)return null;
+    const connected=new Set([snow(safe(()=>S.SelectedChannelStore.getVoiceChannelId())),snow(safe(()=>S.SelectedVoiceChannelStore.getVoiceChannelId())),snow(safe(()=>S.VoiceStateStore.getVoiceStateForUser(current).channelId)),snow(safe(()=>S.VoiceStateStore.getVoiceStateForUser(current).channel_id))].filter(Boolean));
+    const normal=entries(m.categories),synthetic=m.voiceChannelsCategory;
+    const excluded=new Set([m.noParentCategory,m.recentsCategory,m.favoritesCategory,synthetic,m.guildActionSection,m.channelNoticeSection]);
+    const out=new Map();let selectedCount=0,unselectedCount=0,protectedCount=0;
+    const cats=normal.filter(([id,cat])=>snow(id)&&obj(cat)&&!excluded.has(cat)&&cat.isCollapsed===true);
+    if(obj(synthetic)&&!normal.some(([,cat])=>cat===synthetic)&&![m.noParentCategory,m.recentsCategory,m.favoritesCategory].includes(synthetic))cats.push([null,synthetic]);
+    for(const [catId,cat] of cats){
+      if(typeof cat.getShownChannelIds!=='function'||(!includeCached&&cat.shownChannelIds!==null))continue;
+      for(const [key,row] of entries(cat.channels)){
+        const id=rowId(row),parent=parentId(row);
+        if(!id||id!==snow(key)||row.category!==cat||![2,13].includes(row.record?.type)||(catId&&parent!==catId)||!writable(row,'renderLevel'))continue;
+        if(ids.has(id)||(parent&&ids.has(parent))){selectedCount++;continue;}
+        unselectedCount++;
+        let protect=id===selected||connected.has(id);
+        try{const threads=row.threadIds==null?[]:Array.isArray(row.threadIds)||row.threadIds instanceof Set?[...row.threadIds]:null;protect=protect||read.getMentionCount(id)!==0||!threads||(row.threadCount!=null&&(!Number.isInteger(row.threadCount)||row.threadCount<0||row.threadCount>threads.length))||threads.some(t=>!snow(t)||t===selected||read.getMentionCount(t)!==0);}catch(_){protect=true;}
+        if(protect){protectedCount++;continue;}
+        out.set(row,{id,parent,cat,synthetic:cat===synthetic});
+      }
+    }return {out,selectedCount,unselectedCount,protectedCount};
+  }
+  // The presentation cache can outlive a render-level change. Only inspect exact
+  // snowflake membership in a recognized list; never guess at unknown row shapes.
+  function shownContains(cat,id){const v=cat?.shownChannelIds;return !!id&&(Array.isArray(v)?v.includes(id):v instanceof Set?v.has(id):false);}
+  function createVoiceTracker(){
+    const tracked=new Map();let changed=0,restored=0,skipped=0,normal=0,synthetic=0,selected=0,unselected=0,protectedCount=0,cachedCandidates=0,cachedRepairs=0,cachedSkips=0,staleShown=0;
+    function restore(row,rec){try{if(row.category===rec.cat&&rowId(row)===rec.id&&parentId(row)===rec.parent&&row.renderLevel===1&&writable(row,'renderLevel')){row.renderLevel=rec.level;restored++;}}catch(_){}tracked.delete(row);}
+    function clear(){for(const [r,rec] of tracked)restore(r,rec);}
+    // Inspect cached rows without modifying them. Only request the same guarded cache
+    // reset already used for late unread activity if a voice visibility change is needed.
+    function pending(m,selectedChannel,read,S,allow,manual,fresh){
+      const cats=new Set([...entries(m.categories).map(([,cat])=>cat),m.voiceChannelsCategory]);
+      const cached=cat=>!fresh||cat.shownChannelIds!==null;
+      if(fresh&&![...cats].some(cat=>obj(cat)&&typeof cat.getShownChannelIds==='function'&&cat.shownChannelIds!==null))return null;
+      const candidates=allow?voiceCandidates(m,selectedChannel,read,S,true):null;
+      const out=candidates?.out;let stale=null;
+      for(const [r,rec] of tracked){
+        if(!cats.has(rec.cat)||!cached(rec.cat)||r.renderLevel!==1||!writable(r,'renderLevel'))continue;
+        if(!out?.has(r)||manual(rec.id,rec.parent)){cachedCandidates++;return {row:r,stale:false};}
+        if(shownContains(rec.cat,rec.id)){staleShown++;if(!stale)stale=r;}
+      }
+      if(out)for(const [r,info] of out){
+        if(!cached(info.cat)||manual(info.id,info.parent)||![2,3,4].includes(r.renderLevel))continue;
+        // Native updates can overwrite a tracked row's level; reapply on the next fresh pass.
+        if(!tracked.has(r)&&tracked.size>=2048)continue;
+        cachedCandidates++;return {row:r,stale:false};
+      }
+      if(stale){cachedCandidates++;return {row:stale,stale:true};}
+      return null;
+    }
+    function cacheResult(ok){if(ok)cachedRepairs++;else cachedSkips++;}
+    function process(m,selectedChannel,read,S,allow,before,manual){
+      if(!allow){clear();return;}
+      const present=new Set([...entries(m.categories).map(([,c])=>c),m.voiceChannelsCategory].filter(obj));
+      const presentRows=new Set([...present].flatMap(cat=>entries(cat.channels).map(([,r])=>r)));
+      for(const [row,rec] of tracked)if(!present.has(rec.cat)||!presentRows.has(row))restore(row,rec);
+      const candidates=voiceCandidates(m,selectedChannel,read,S);if(!candidates){skipped++;const cats=new Set([...entries(m.categories).map(([,cat])=>cat),m.voiceChannelsCategory]);for(const [r,rec] of tracked)if(cats.has(rec.cat)&&rec.cat.shownChannelIds===null)restore(r,rec);return;}
+      selected=candidates.selectedCount;unselected=candidates.unselectedCount;protectedCount=candidates.protectedCount;
+      const {out}=candidates;
+      // Only restore rows of categories whose presentation cache is still fresh.
+      const cats=new Set([...entries(m.categories).map(([,cat])=>cat),m.voiceChannelsCategory]);
+      for(const [r,rec] of tracked){if(!cats.has(rec.cat)||rec.cat.shownChannelIds!==null)continue;if(!out.has(r)||manual(rec.id,rec.parent)){restore(r,rec);}else if(r.renderLevel!==1)tracked.delete(r);}
+      for(const [r,info] of out){if(manual(info.id,info.parent)||tracked.has(r)||![2,3,4].includes(r.renderLevel)||tracked.size>=2048)continue;
+        before(r);const level=r.renderLevel;if(![2,3,4].includes(level))continue;
+        r.renderLevel=1;tracked.set(r,{...info,level});changed++;if(info.synthetic)synthetic++;else normal++;
+      }
+    }
+    function report(){return ['Voice preview changes: '+changed,'Normal collapsed voice changes: '+normal,'Synthetic voice changes: '+synthetic,'Voice rows restored: '+restored,'Voice opt-in model skips: '+skipped,'Selected voice rows preserved (last fresh read): '+selected,'Unselected voice candidates (last fresh read): '+unselected,'Protected voice candidates (last fresh read): '+protectedCount,'Cached voice candidates: '+cachedCandidates,'Cached voice repairs: '+cachedRepairs,'Cached voice repair skips: '+cachedSkips,'Tracked hidden voice IDs still in shown cache: '+staleShown].join('\n');}
+    return {process,clear,release(row){const rec=tracked.get(row);if(rec)restore(row,rec);},report,pending,cacheResult,revision:()=>changed+restored};
+  }
+  // One native wrapper per method. Independent subscribers cannot unpatch each other.
+  const listHooks=new WeakMap();
+  function subscribeList(patcher,proto,key,priority,fn){
+    let methods=listHooks.get(proto);if(!methods){methods=new Map();listHooks.set(proto,methods);}
+    let entry=methods.get(key);
+    if(!entry){entry={subscribers:new Set(),cancel:null};const e=entry;
+      const cancel=patcher.instead(proto,key,function(args,original){const result=Reflect.apply(original,this,args);for(const item of [...e.subscribers].sort((a,b)=>a.priority-b.priority))if(e.subscribers.has(item))try{item.fn(result,args);}catch(_){}return result;});
+      if(typeof cancel!=='function')throw Error('List hook cleanup unavailable');entry.cancel=cancel;methods.set(key,entry);
+    }
+    const item={priority,fn};entry.subscribers.add(item);let done=false;
+    return ()=>{if(done)return;done=true;entry.subscribers.delete(item);if(!entry.subscribers.size){try{entry.cancel();}finally{methods.delete(key);}}};
+  }
   function createTrial(c,target,patcher,proto){
     let active=true;const undo=[], touched=new WeakMap(), tracked=new Set(), seen=new WeakSet();
-    const S=c.stores;
-    let categoryProto=Object.getPrototypeOf(target.cat),owner=null,needsValidation=false,failures=0,pauseUntil=0,lastError='none';
+    const voice=createVoiceTracker();
+    let categoryProto=Object.getPrototypeOf(target.cat),owner=null,voiceGuild=null,needsValidation=false,failures=0,pauseUntil=0,lastError='none';
     function noteError(e){stats.errors++;lastError=String(e?.name||'Error').slice(0,40);}
     function clearFailure(){failures=0;pauseUntil=0;}
     const weak=typeof WeakRef==='function';
     const deref=rec=>weak?rec.ref.deref():rec.ref;
-    const stats={calls:0,guildCalls:0,models:0,targetCalls:0,expanded:0,cached:0,unknown:0,protected:0,changed:0,restored:0,errors:0,capped:0,transitions:0,switches:0,readFailures:0,paused:0,revalidated:0};
-    const shapes=new Set();
+    const stats={calls:0,guildCalls:0,models:0,targetCalls:0,expanded:0,cached:0,unknown:0,protected:0,changed:0,restored:0,errors:0,capped:0,transitions:0,switches:0,readFailures:0,paused:0,revalidated:0,lateRepairs:0,lateSkips:0,lateCandidates:0,selectedProtected:0,mentionsProtected:0,metadataProtected:0,staleShown:0,staleThrottle:0};
+    const shapes=new Set(),cacheAttempts=new WeakMap(),lastCacheRepair=new WeakMap();
+    let lastPass='No current-server pass yet';
     function restore(row,rec){
       if(row.category && rowId(row)===rec.id && parentId(row)===rec.parent && row.renderLevel===3&&writable(row,'renderLevel')){row.renderLevel=4;stats.restored++;}
       touched.delete(row);tracked.delete(rec);
@@ -52,31 +141,82 @@
       if(!active)return;
       stats.calls++;
       // Read live stores on every pass. During account/server transitions, leave native rows alone.
+      const S=safe(stores);
       const nextOwner=snow(safe(()=>S.UserStore.getCurrentUser().id));
       if(!nextOwner){stats.transitions++;return;}
-      if(owner!==null&&nextOwner!==owner){stats.switches++;needsValidation=true;clearFailure();}
+      if(owner!==null&&nextOwner!==owner){voice.clear();for(const rec of tracked){const row=deref(rec);if(row)restore(row,rec);else tracked.delete(rec);}stats.switches++;needsValidation=true;clearFailure();}
       owner=nextOwner;
       if(Date.now()<pauseUntil){stats.paused++;return;}
       const model=result?.guildChannels??result;
       if(!obj(model?.categories)){stats.unknown++;return;}
       const guild=snow(model.id)||snow(args?.[0]);
       const current=snow(safe(()=>S.SelectedGuildStore.getGuildId()))||snow(safe(()=>S.SelectedGuildStore.getLastSelectedGuildId()));
-      if(!guild||guild!==current)return;
+      if(!guild||guild!==current){lastPass='Getter read a non-current model';return;}
+      if(voiceGuild!==null&&voiceGuild!==guild)voice.clear();voiceGuild=guild;
       stats.guildCalls++;
       if(!seen.has(model)){seen.add(model);stats.models++;}
       const selected=snow(safe(()=>S.SelectedChannelStore.getChannelId()));
       const read=safe(()=>S.ReadStateStore);
-      if(!selected||typeof read?.getMentionCount!=='function'){stats.transitions++;return;}
+      if(!selected||typeof read?.getMentionCount!=='function'){stats.transitions++;lastPass='Waiting for selection or mention store';return;}
       const slots=['rows','sections','allChannelsById'];
       const excluded=new Set([model.noParentCategory,model.recentsCategory,model.favoritesCategory,model.voiceChannelsCategory,model.guildActionSection,model.channelNoticeSection]);
-      const fresh=slots.every(k=>Object.prototype.hasOwnProperty.call(model,k)&&model[k]===null);
+      let fresh=slots.every(k=>Object.prototype.hasOwnProperty.call(model,k)&&model[k]===null),lateReset=false;
       const categories=entries(model.categories);
-      // Never force a cache refresh. Revalidate the native category type on a fresh model after an account switch.
+      if(fresh){const present=new Set(categories.flatMap(([,cat])=>entries(cat?.channels).map(([,r])=>r)));
+        for(const rec of tracked){const row=deref(rec);if(!row)tracked.delete(rec);else if(rec.guild===guild&&!present.has(row))restore(row,rec);}}
+      // Revalidate the native category type only on a verified fresh model after an account switch.
       if(needsValidation||!categories.some(([id,cat])=>snow(id)&&obj(cat)&&!excluded.has(cat)&&Object.getPrototypeOf(cat)===categoryProto)){
         if(!fresh){stats.cached++;return;}
         const verified=choose({model});if(!verified){stats.unknown++;return;}
         categoryProto=Object.getPrototypeOf(verified.cat);needsValidation=false;stats.revalidated++;
       }
+      // Native unread updates can reuse a previously built presentation cache. Repair it only
+      // when a confirmed row needs a visibility change; do not emit or poll from a getter.
+      // Preserve all existing fail-open mention/selection/thread safeguards.
+      const isNormal=(id,cat)=>snow(id)&&obj(cat)&&Object.getPrototypeOf(cat)===categoryProto&&!excluded.has(cat)&&typeof cat.isCollapsed==='boolean'&&typeof cat.getShownChannelIds==='function';
+      function protectTouched(row){try{const id=rowId(row),threads=row.threadIds==null?[]:[...row.threadIds];return !id||id===selected||read.getMentionCount(id)!==0||!Number.isInteger(row.threadCount)||row.threadCount<0||row.threadCount>threads.length||threads.some(t=>!snow(t)||t===selected||read.getMentionCount(t)!==0);}catch(e){stats.readFailures++;noteError(e);return true;}}
+      const list=hideEnabled&&!reveal?currentList()[guild]:null;
+      const manual=(id,parent)=>!!(list&&(Object.prototype.hasOwnProperty.call(list.channels,id)||(parent&&Object.prototype.hasOwnProperty.call(list.categories,parent))));
+      let candidate=null,voiceCandidate=null,staleCandidate=false;
+      const pass={collapsed:0,ordinary4:0,tracked3Shown:0,voiceCached:0};
+      try{voiceCandidate=voice.pending(model,selected,read,S,voicePreviewEnabled,manual,fresh);if(voiceCandidate)pass.voiceCached++;}catch(e){noteError(e);}
+      for(const [id,cat] of categories){
+        if(!isNormal(id,cat))continue;
+        if(cat.isCollapsed===true)pass.collapsed++;
+        if(fresh&&cat.shownChannelIds===null)continue;
+        for(const [key,row] of entries(cat.channels)){
+          if(!obj(row)||row.category!==cat||parentId(row)!==id||rowId(row)!==snow(key))continue;
+          const rec=touched.get(row);
+          if(rec&&row.renderLevel===3&&writable(row,'renderLevel')&&(cat.isCollapsed!==true||protectTouched(row))){candidate=row;staleCandidate=false;break;}
+          if(cat.isCollapsed!==true)continue;
+          if(rec&&row.renderLevel===3&&writable(row,'renderLevel')&&!manual(rowId(row),id)&&shownContains(cat,rowId(row))&&!protectTouched(row)){
+            pass.tracked3Shown++;stats.staleShown++;if(!candidate){candidate=row;staleCandidate=true;}continue;
+          }
+          if(row.renderLevel!==4)continue;
+          try{if(eligible(row,selected,read)){pass.ordinary4++;candidate=row;staleCandidate=false;break;}}catch(e){stats.readFailures++;noteError(e);}
+        }
+        if(candidate&&!staleCandidate)break;
+      }
+      if(voiceCandidate&&(!candidate||(staleCandidate&&!voiceCandidate.stale))){candidate=voiceCandidate.row;staleCandidate=voiceCandidate.stale;}
+      lastPass='Collapsed categories inspected: '+pass.collapsed+'; cached unread candidates: '+pass.ordinary4+'; tracked hidden IDs still shown: '+pass.tracked3Shown+'; cached voice candidate: '+pass.voiceCached;
+      if(candidate){
+        stats.lateCandidates++;
+        // Limit repeated attempts on a model if its native presentation cache is incompatible.
+        // Weak keys prevent retaining server models after navigation.
+        const prev=cacheAttempts.get(model),now=Date.now();
+        if(staleCandidate&&lastCacheRepair.has(model)&&now-lastCacheRepair.get(model)<3000){stats.staleThrottle++;stats.lateSkips++;}
+        else if(prev&&prev.row===candidate&&now-prev.at<1000){stats.lateSkips++;}
+        else if(snow(safe(()=>S.SelectedGuildStore.getGuildId()))===guild&&snow(safe(()=>S.UserStore.getCurrentUser().id))===nextOwner){
+          cacheAttempts.set(model,{row:candidate,at:now});
+          const error=resetCollapseCaches(model,guild);
+          if(error){stats.lateSkips++;lastError=error;}
+          else{cacheAttempts.delete(model);lastCacheRepair.set(model,now);stats.lateRepairs++;fresh=true;lateReset=true;}
+        }else stats.lateSkips++;
+      }else cacheAttempts.delete(model);
+      if(voiceCandidate)voice.cacheResult(lateReset);
+      if(fresh){try{
+        voice.process(model,selected,read,S,voicePreviewEnabled,row=>{const rec=touched.get(row);if(rec)restore(row,rec);},manual);
+      }catch(e){noteError(e);}}
       for(const [catId,cat] of categories){
         if(!snow(catId)||!obj(cat)||Object.getPrototypeOf(cat)!==categoryProto||excluded.has(cat)||typeof cat.isCollapsed!=='boolean'||typeof cat.getShownChannelIds!=='function')continue;
         stats.targetCalls++;
@@ -90,49 +230,133 @@
           if(rec){
             if(row.renderLevel!==3){touched.delete(row);tracked.delete(rec);}
             else {
-              let protect=true;try{const id=rowId(row);const threads=row.threadIds==null?[]:[...row.threadIds];protect=!id||id===selected||read.getMentionCount(id)!==0||!Number.isInteger(row.threadCount)||row.threadCount<0||row.threadCount>threads.length||threads.some(t=>!snow(t)||t===selected||read.getMentionCount(t)!==0);}catch(e){stats.readFailures++;noteError(e);}
-              if(protect)restore(row,rec);
+              if(protectTouched(row))restore(row,rec);
               continue;
             }
           }
+          if(manual(rowId(row),catId))continue;
           if(row.renderLevel!==4)continue;
           // One unavailable mention lookup must not abort the other rows or detach the hook.
           let canHide=false;try{canHide=eligible(row,selected,read);}catch(e){stats.readFailures++;noteError(e);}
-          if(!canHide){stats.protected++;continue;}
+          if(!canHide){stats.protected++;try{const id=rowId(row);if(id===selected||(row.threadIds!=null&&[...row.threadIds].includes(selected)))stats.selectedProtected++;else if(read.getMentionCount(id)>0||(row.threadIds!=null&&[...row.threadIds].some(t=>snow(t)&&read.getMentionCount(t)>0)))stats.mentionsProtected++;else stats.metadataProtected++;}catch(_){stats.metadataProtected++;}continue;}
           makeRoom();
-          const entry={ref:weak?new WeakRef(row):row,id:rowId(row),parent:catId};
+          const entry={ref:weak?new WeakRef(row):row,id:rowId(row),parent:catId,guild};
           row.renderLevel=3;touched.set(row,entry);tracked.add(entry);stats.changed++;
         }
       }
+      // Manual hiding runs after this pass in the shared native wrapper.
     }
     function start(){
       try{for(const key of ['getGuild','getGuildChannelRowsOnly']){
         if(typeof proto?.[key]!=='function')continue;
-        const cancel=patcher.instead(proto,key,function(args,original){const result=Reflect.apply(original,this,args);if(active)try{process(result,args);if(Date.now()>=pauseUntil)clearFailure();}catch(e){noteError(e);failures++;if(failures>=3){pauseUntil=Date.now()+Math.min(15000,2000*Math.pow(2,Math.min(3,failures-3)));}}return result;});
+        const cancel=subscribeList(patcher,proto,key,10,(result,args)=>{if(active)try{process(result,args);if(Date.now()>=pauseUntil)clearFailure();}catch(e){noteError(e);failures++;if(failures>=3){pauseUntil=Date.now()+Math.min(15000,2000*Math.pow(2,Math.min(3,failures-3)));}}});
         if(typeof cancel!=='function')throw Error('No unpatch callback for '+key);undo.push(cancel);
       }if(!undo.length)throw Error('No compatible guild-list getter.');}catch(e){stop();throw e;}
     }
-    function stop(){active=false;for(const cancel of undo.splice(0).reverse())try{cancel();}catch(_){stats.errors++;}
+    function stop(){active=false;voice.clear();for(const cancel of undo.splice(0).reverse())try{cancel();}catch(_){stats.errors++;}
       for(const rec of tracked)try{const row=deref(rec);if(row)restore(row,rec);}catch(_){stats.errors++;}tracked.clear();}
-    function report(){return ['Strict collapse '+(active?'active':'stopped'),'Getter calls: '+stats.calls,'Current-server reads: '+stats.guildCalls,'Distinct models: '+stats.models,'Category reads: '+stats.targetCalls,'Expanded reads: '+stats.expanded,'Skipped cached reads: '+stats.cached,'Unknown reads: '+stats.unknown,'Protected/skipped: '+stats.protected,'Levels changed: '+stats.changed,'Levels restored: '+stats.restored,'Tracking evictions: '+stats.capped,'Account changes: '+stats.switches,'Transition skips: '+stats.transitions,'Category type revalidations: '+stats.revalidated,'Mention lookup failures: '+stats.readFailures,'Temporary backoff skips: '+stats.paused,'Retry backoff: '+Math.max(0,Math.ceil((pauseUntil-Date.now())/1000))+'s','Errors: '+stats.errors,'Last error type: '+lastError,'Cache shapes: '+([...shapes].join(' | ')||'none')].join('\n');}
-    return {start,stop,report,stats,get active(){return active;}};
+    function report(){return ['Strict collapse '+(active?'active':'stopped'),'Getter calls: '+stats.calls,'Current-server reads: '+stats.guildCalls,'Distinct models: '+stats.models,'Category reads: '+stats.targetCalls,'Expanded reads: '+stats.expanded,'Skipped cached reads: '+stats.cached,'Cached visibility candidates: '+stats.lateCandidates,'Targeted cached-list repairs: '+stats.lateRepairs,'Cached repair skips: '+stats.lateSkips,'Tracked hidden text IDs still in shown cache: '+stats.staleShown,'Stale cache repair throttle skips: '+stats.staleThrottle,'Last pass: '+lastPass,'Selected-channel exceptions: '+stats.selectedProtected,'Mention exceptions: '+stats.mentionsProtected,'Other safety exceptions: '+stats.metadataProtected,'Unknown reads: '+stats.unknown,'Protected/skipped: '+stats.protected,'Levels changed: '+stats.changed,'Levels restored: '+stats.restored,'Tracking evictions: '+stats.capped,'Account changes: '+stats.switches,'Transition skips: '+stats.transitions,'Category type revalidations: '+stats.revalidated,'Mention lookup failures: '+stats.readFailures,'Temporary backoff skips: '+stats.paused,'Retry backoff: '+Math.max(0,Math.ceil((pauseUntil-Date.now())/1000))+'s','Errors: '+stats.errors,'Last error type: '+lastError,'Cache shapes: '+([...shapes].join(' | ')||'none')].join('\n');}
+    return {start,stop,report:()=>report()+'\n'+voice.report(),stats,revision:()=>stats.changed+stats.restored+stats.lateRepairs+voice.revision(),releaseRow(row){const rec=touched.get(row);if(rec)restore(row,rec);voice.release(row);},clearVoice:voice.clear,voiceReport:voice.report,get active(){return active;}};
   }
   function findProto(){const f=valenced.modules.finders;const filter=f.filters.createFilterGenerator(function([],id,exp){return !valenced.modules.metro.isModuleExportBad(exp)&&typeof exp?.default==='function'&&typeof exp.default.prototype?.getGuild==='function'&&typeof exp.default.prototype?.getGuildChannelRowsOnly==='function';},()=> 'itstriplesix.six-qol.fresh-model.v17',f.filters.FilterScopes.Initialized)();return f.lookupModule(filter,{initialize:false,returnNamespace:true})[0]?.default?.prototype;}
   let runtime=null,ctxRef=null,enabled=false,ready=false,alive=false,timer=null,last='Off — enable after opening a server.',saveQueue=Promise.resolve();
+  let collapseWatch=null,collapseUserStore=null,collapseListener=null,collapseIdentity=null,collapsePending=false,collapseSince=0,collapseRebinds=0,collapseRefreshes=0,collapseRefreshSkips=0,collapseRefreshNote='No account refresh requested';
+  let auditTimer=null,auditBindings=[],auditRunning=false,auditRuntime=null,auditRevision=0,auditEvents=0,auditReads=0,auditNotifications=0,auditSkips=0,auditLast='No audit yet',auditSelection=null,auditEntry=null,auditTarget=null,auditRetries=0,entryRefreshes=0,entrySkips=0;
+  function entryKey(owner,g){return owner&&g?owner+':'+g:null;}
+  function syncEntryTarget(){const S=safe(stores),key=entryKey(snow(safe(()=>S.UserStore.getCurrentUser().id)),snow(safe(()=>S.SelectedGuildStore.getGuildId())));if(key!==auditTarget){auditTarget=key;auditEntry=null;auditRetries=0;}return key;}
+  function retryEntry(){if(!alive||!enabled||!runtime?.active||!auditTarget||auditEntry===auditTarget||auditTimer!==null||auditRetries>=4)return;const delays=[250,500,1000,2000];auditTimer=setTimeout(auditCurrent,delays[auditRetries++]);}
+  function clearAudit(){if(auditTimer!==null){clearTimeout(auditTimer);auditTimer=null;}for(const [store,fn] of auditBindings.splice(0))try{store.removeChangeListener(fn);}catch(_){}auditSelection=null;auditRuntime=null;auditRevision=0;auditEntry=null;auditTarget=null;auditRetries=0;}
+  function auditCurrent(){
+    auditTimer=null;if(!alive||!enabled||collapsePending||!runtime?.active||auditRunning)return;
+    const target=syncEntryTarget();
+    const identity=collapseSnapshot(),S=identity.S,g=snow(safe(()=>S.SelectedGuildStore.getGuildId())),id=snow(safe(()=>S.SelectedChannelStore.getChannelId()));
+    const rec=id&&safe(()=>S.ChannelStore.getChannel(id));
+    if(!identity.owner||!g||!id||!sameCollapseIdentity(identity,collapseIdentity)||(snow(rec?.guild_id)||snow(rec?.guildId))!==g){auditSkips++;auditLast='Waiting for selected server/channel';retryEntry();return;}
+    const rt=runtime,before=auditRuntime===rt?auditRevision:rt.revision();auditRunning=true;
+    try{auditReads++;
+      // The first usable list on entry may already be cached, or a UI getter may
+      // have changed levels before the audit. Notify once even in that case.
+      if(target&&auditEntry!==target){const c=getContext(S);if(refreshCollapse(c,identity,true)){auditEntry=target;auditRetries=0;auditRuntime=rt;auditRevision=rt.revision();auditLast='Entry list refreshed';return;}}
+      else S.ChannelListStore.getGuild(g);
+      auditRuntime=rt;auditRevision=rt.revision();
+      if(rt===runtime&&auditRevision!==before&&sameCollapseIdentity(identity,collapseSnapshot())&&snow(safe(()=>S.SelectedGuildStore.getGuildId()))===g&&typeof S.ChannelListStore.emitChange==='function'){
+        S.ChannelListStore.emitChange();auditNotifications++;auditLast='Visibility changed; list notified';
+      }else auditLast='No new visibility change';
+    }catch(_){auditSkips++;auditLast='Audit unavailable';}finally{auditRunning=false;retryEntry();}
+  }
+  function requestAudit(){if(!alive||!enabled||auditRunning)return;syncEntryTarget();auditEvents++;if(auditTimer===null){auditRetries=0;auditTimer=setTimeout(auditCurrent,250);}}
+  function bindAudit(S){
+    const next=[...new Set([S?.SelectedGuildStore,S?.SelectedChannelStore,S?.ChannelListStore,S?.ReadStateStore,S?.VoiceStateStore,S?.SelectedVoiceChannelStore].filter(x=>typeof x?.addChangeListener==='function'&&typeof x?.removeChangeListener==='function'))];
+    if(next.length===auditBindings.length&&next.every(x=>auditBindings.some(([store])=>x===store)))return;
+    clearAudit();for(const store of next)try{const fn=()=>requestAudit();store.addChangeListener(fn);auditBindings.push([store,fn]);}catch(_){}
+  }
   function cancelTimer(){if(timer!==null){clearTimeout(timer);timer=null;}}
-  function stop(){cancelTimer();if(runtime){runtime.stop();last=runtime.report()+'\nReopen or expand/collapse categories if the display is still cached.';runtime=null;}}
+  function detachCollapse(){if(runtime){runtime.stop();runtime=null;}}
+  function stop(){cancelTimer();clearAudit();detachCollapse();if(collapseWatch!==null){clearInterval(collapseWatch);collapseWatch=null;}if(collapseListener){try{collapseUserStore?.removeChangeListener(collapseListener);}catch(_){}collapseListener=null;}collapseUserStore=null;collapseIdentity=null;collapsePending=false;}
+  function collapseSnapshot(){const S=safe(stores);return {S,owner:snow(safe(()=>S.UserStore.getCurrentUser().id)),user:S?.UserStore,list:S?.ChannelListStore,read:S?.ReadStateStore,selected:S?.SelectedChannelStore,guild:S?.SelectedGuildStore};}
+  function sameCollapseIdentity(a,b){return !!a&&!!b&&['owner','user','list','read','selected','guild'].every(k=>a[k]===b[k]);}
+  function actualCollapseProto(S){const p=methodOwner(S.ChannelListStore,'getGuild');const q=methodOwner(S.ChannelListStore,'getGuildChannelRowsOnly');return p&&p===q?p:findProto();}
+  // Reset only recognized local presentation caches, not Discord's channel/relationship preferences.
+  function resetCollapseCaches(m,g){
+    const plan=[],seen=new Set(),plain=v=>obj(v)&&!Array.isArray(v)&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null||Object.getPrototypeOf(v)?.constructor?.name==='Object');
+    function add(o,k,ok){const d=Object.getOwnPropertyDescriptor(o,k);if(!d||!('value'in d)||!d.writable||!ok(d.value))return false;plan.push([o,k,d.value]);return true;}
+    if((snow(m.id)&&m.id!==g)||!add(m,'rows',v=>v===null||Array.isArray(v))||!add(m,'sections',v=>v===null||Array.isArray(v)||plain(v))||!add(m,'allChannelsById',v=>v===null||v instanceof Map||plain(v))){return 'Unsupported list cache shape';}
+    for(const cat of [...entries(m.categories).map(([,v])=>v),m.noParentCategory,m.recentsCategory,m.favoritesCategory,m.voiceChannelsCategory,m.guildActionSection,m.channelNoticeSection]){if(!obj(cat)||seen.has(cat)||typeof cat.getShownChannelIds!=='function')continue;seen.add(cat);if(!add(cat,'shownChannelIds',v=>v===null||Array.isArray(v)||v instanceof Set)){return 'Unsupported category cache shape';}}
+    if(!seen.size)return 'No recognized category caches';
+    const applied=[];try{for(const [o,k,v] of plan){if(v===null)continue;o[k]=null;if(o[k]!==null)throw Error('Cache reset rejected');applied.push([o,k,v]);}}
+    catch(_){for(const [o,k,v] of applied.reverse())try{if(o[k]===null)o[k]=v;}catch(_){}return 'Cache reset rejected';}
+    return null;
+  }
+  function refreshCollapse(c,identity,entry=false){
+    const S=identity.S,m=c.model,g=c.guild,owner=identity.owner;
+    if(!sameCollapseIdentity(identity,collapseSnapshot())||snow(safe(()=>S.SelectedGuildStore.getGuildId()))!==g||!owner||!obj(m?.categories)||typeof S.ChannelListStore?.emitChange!=='function'){if(entry)entrySkips++;else collapseRefreshSkips++;collapseRefreshNote='Current server or list notification not ready';return false;}
+    const rec=safe(()=>S.ChannelStore.getChannel(c.selected));if(!rec||(snow(rec.guild_id)||snow(rec.guildId))!==g){if(entry)entrySkips++;else collapseRefreshSkips++;collapseRefreshNote='Waiting for current-account channel';return false;}
+    const resetError=resetCollapseCaches(m,g);if(resetError){if(entry)entrySkips++;else collapseRefreshSkips++;collapseRefreshNote=resetError;return false;}
+    // The next getter runs the normal collapse and custom hiding hooks before notifying the list.
+    try{S.ChannelListStore.getGuild(g);S.ChannelListStore.emitChange();if(entry)entryRefreshes++;else collapseRefreshes++;collapseRefreshNote='Current-server list refreshed';return true;}catch(_){if(entry)entrySkips++;else collapseRefreshSkips++;collapseRefreshNote='List notification failed';return false;}
+  }
+  function observeCollapse(){
+    if(!alive||!enabled)return;
+    const now=collapseSnapshot();
+    bindAudit(now.S);
+    syncEntryTarget();
+    // Use the existing session observer as a navigation fallback where a store
+    // does not expose listeners. No repeated list reads while selection is stable.
+    const selection=[now.owner,snow(safe(()=>now.S.SelectedGuildStore.getGuildId())),snow(safe(()=>now.S.SelectedChannelStore.getChannelId()))].join(':');
+    if(auditSelection!==null&&auditSelection!==selection)requestAudit();auditSelection=selection;
+    if(now.user!==collapseUserStore){if(collapseListener)try{collapseUserStore?.removeChangeListener(collapseListener);}catch(_){}collapseListener=null;collapseUserStore=now.user;if(typeof now.user?.addChangeListener==='function'&&typeof now.user?.removeChangeListener==='function'){const listener=()=>{try{observeCollapse();}catch(_){}};try{now.user.addChangeListener(listener);collapseListener=listener;}catch(_){}}}
+    if(!sameCollapseIdentity(now,collapseIdentity)){
+      const hadIdentity=collapseIdentity!==null;collapseIdentity=now;
+      if(hadIdentity){detachCollapse();collapsePending=true;collapseSince=Date.now();collapseRebinds++;last='Account/session changed — reattaching collapse';schedule(750);}
+    }
+  }
+  function watchCollapse(){if(collapseWatch!==null)return;observeCollapse();collapseWatch=setInterval(()=>{try{observeCollapse();if(enabled&&alive&&!runtime?.active&&timer===null)schedule(750);}catch(_){}},1500);}
   function activate(){
-    if(!alive||!enabled||runtime?.active)return true;
-    if(runtime){runtime.stop();runtime=null;}
-    try{const c=getContext(valenced.discord.flux.Stores),t=choose(c);if(!t)throw Error('No verified native category in the selected server.');
-      const proto=findProto();if(!proto)throw Error('Native guild-list module unavailable.');
-      const next=createTrial(c,t,valenced.patcher,proto);next.start();runtime=next;
-      last='Active across servers. Existing cached categories may need one expand/collapse.';return true;
+    if(!alive||!enabled)return true;
+    watchCollapse();observeCollapse();
+    if(runtime?.active&&!collapsePending)return true;
+    const identity=collapseSnapshot();
+    if(!identity.owner||!identity.S||!identity.list||!sameCollapseIdentity(identity,collapseIdentity)||(collapsePending&&Date.now()-collapseSince<650))return false;
+    try{const c=getContext(identity.S),t=choose(c);if(!t)throw Error('No verified native category in the selected server.');
+      if(collapsePending){const rec=safe(()=>identity.S.ChannelStore.getChannel(c.selected));if(snow(safe(()=>identity.S.SelectedGuildStore.getGuildId()))!==c.guild||(snow(rec?.guild_id)||snow(rec?.guildId))!==c.guild){last='Account changed — waiting for a server channel';return false;}}
+      const proto=actualCollapseProto(identity.S);if(!proto)throw Error('Native guild-list module unavailable.');
+      if(!runtime?.active){detachCollapse();const next=createTrial(c,t,valenced.patcher,proto);next.start();runtime=next;auditRuntime=next;auditRevision=next.revision();}
+      const recovery=collapsePending,target=syncEntryTarget();
+      // Newly attached hooks must also repair the first already-rendered server.
+      // Suppress recursive store notifications during this one scoped refresh.
+      let refreshed=false;
+      if(recovery||target&&auditEntry!==target){auditRunning=true;try{refreshed=refreshCollapse(c,identity,!recovery);if(refreshed&&target){auditEntry=target;auditRetries=0;}}finally{auditRunning=false;}}
+      collapsePending=false;auditRuntime=runtime;auditRevision=runtime.revision();
+      last=recovery?(refreshed?'Account switch recovered and list refreshed.':'Account switch recovered; waiting for list refresh.'):refreshed?'Active — current server refreshed.':'Active — waiting for first server refresh.';
+      if(target&&auditEntry!==target)requestAudit();
+      return true;
     }catch(e){last='Waiting for a compatible server: '+(e?.message||'API unavailable');return false;}
   }
-  // Never touch Discord APIs synchronously during plugin initialization.
-  function schedule(delay=2000){cancelTimer();if(!alive||!enabled)return;timer=setTimeout(()=>{timer=null;if(!activate())schedule(Math.min(30000,Math.max(4000,delay*2)));},delay);}
-  function status(){return runtime?runtime.report():last;}
+  function schedule(delay=2000){cancelTimer();if(!alive||!enabled)return;timer=setTimeout(()=>{timer=null;if(!activate())schedule(Math.min(2000,Math.max(750,delay*2)));},delay);}
+  function repairCollapse(){if(!alive||!enabled)return;detachCollapse();collapsePending=true;collapseSince=Date.now()-650;observeCollapse();if(!activate())schedule(750);}
+  function status(){return (runtime?runtime.report():last)+'\nSession reattachments requested: '+collapseRebinds+'\nAccount list refreshes: '+collapseRefreshes+'\nRefresh skips: '+collapseRefreshSkips+'\nRefresh status: '+collapseRefreshNote+'\nRecovery pending: '+collapsePending+'\nNative update listeners: '+auditBindings.length+'\nUpdate events: '+auditEvents+'\nDeferred current-server audits: '+auditReads+'\nAudit list notifications: '+auditNotifications+'\nAudit skips: '+auditSkips+'\nLast audit: '+auditLast+'\nStartup/server-entry refreshes: '+entryRefreshes+'\nEntry refresh skips: '+entrySkips+'\nEntry refresh pending: '+Boolean(auditTarget&&auditEntry!==auditTarget);}
+  let voicePreviewEnabled=true;
+  async function toggleVoicePreview(v){if(!ready||!alive)return;voicePreviewEnabled=v===true;await persist();if(enabled&&alive)repairCollapse();}
   function voicePreviewReport(){try{
     const {model:m}=getContext(stores());
     const fields=o=>obj(o)?Object.keys(o).filter(k=>/^[A-Za-z_$][\w$]*$/.test(k)&&/voice|active|preview|row|shown|opt|collaps|render|member|participant|connect|state/i.test(k)).slice(0,16).join(', ')||'none':'none';
@@ -144,13 +368,13 @@
     const selected=m.optedInChannels,kind=selected instanceof Map?'Map':selected instanceof Set?'Set':Array.isArray(selected)?'Array':obj(selected)?'object':typeof selected;
     const cached=Array.isArray(m.rows)?m.rows:[];const shapes=new Set();
     for(const r of cached.slice(0,500)){if(!obj(r))continue;const keys=fields(r);if(keys!=='none'&&shapes.size<5)shapes.add(keys);}
-    return ['Voice preview diagnostic (read-only)','Opt-in enabled: '+String(m.optInEnabled===true),'Opt-in collection: '+kind,'Collapsed categories: '+categories.length,'Voice rows in collapsed categories: '+normal.length,'Normal voice render levels: '+levelSummary(normal),'Synthetic voice rows: '+synthetic.length,'Synthetic voice render levels: '+levelSummary(synthetic),'Category fields: '+fields(sample),'Voice row fields: '+fields(normal[0]??synthetic[0]),'Model fields: '+fields(m),'Cached row count: '+cached.length,'Cached row shapes: '+([...shapes].join(' | ')||'none')].join('\n');
+    return ['Voice preview diagnostic (read-only)','Opt-in enabled: '+String(m.optInEnabled===true),'Opt-in collection: '+kind,'Collapsed categories: '+categories.length,'Voice rows in collapsed categories: '+normal.length,'Normal voice render levels: '+levelSummary(normal),'Synthetic voice rows: '+synthetic.length,'Synthetic voice render levels: '+levelSummary(synthetic),'Category fields: '+fields(sample),'Voice row fields: '+fields(normal[0]??synthetic[0]),'Model fields: '+fields(m),'Cached row count: '+cached.length,'Cached row shapes: '+([...shapes].join(' | ')||'none'),runtime?.voiceReport()??'Voice filter not active'].join('\n');
   }catch(_){return 'Voice preview model unavailable. Open the affected server and try again.';}}
 
   async function toggle(value){
     if(!alive||!ready||!ctxRef)return;
     enabled=value===true;
-    if(enabled){if(!activate())schedule();}else{stop();last='Off. Reopen the server if the display is still cached.';}
+    if(enabled){if(!activate())schedule();}else{stop();last='Off. Reopen the server if the display is still cached.';try{const identity=collapseSnapshot(),c=getContext(identity.S);if(snow(safe(()=>identity.S.SelectedGuildStore.getGuildId()))===c.guild)refreshCollapse(c,identity,true);}catch(_){}}
     await persist();
   }
   // Custom hiding is independent from strict collapse and only processes confirmed fresh models.
@@ -165,20 +389,37 @@
   const recordGuild=r=>snow(r?.guild_id)||snow(r?.guildId);
   const recordName=(id,fallback)=>safe(()=>channelRecord(id).name,fallback||'Unknown channel');
   const currentList=()=>{const a=account();return a?hidden[a]??{}:{}};
-  function persist(){const ctx=ctxRef,snapshot={strictCategoryCollapse:enabled,configVersion:25,customChannelHiding:hideEnabled,hidden:cleanHidden(hidden)};if(!ctx||!alive)return Promise.resolve(false);saveQueue=saveQueue.catch(()=>{}).then(()=>ctx.jsonStorage.set(snapshot));return saveQueue.then(()=>true,()=>{hideLast='Could not save preferences. Retry before restarting.';return false;});}
+  const storageEqual=(a,b)=>{if(a===b)return true;if(!obj(a)||!obj(b)||Array.isArray(a)!==Array.isArray(b))return false;const ka=Object.keys(a),kb=Object.keys(b);return ka.length===kb.length&&ka.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&storageEqual(a[k],b[k]));};
+  async function writeVerified(ctx,patch){
+    if(!alive||ctxRef!==ctx)throw Error('Plugin session changed');
+    const previous=await ctx.jsonStorage.get();if(!obj(previous)||Array.isArray(previous))throw Error('Storage unavailable');
+    if(!alive||ctxRef!==ctx)throw Error('Plugin session changed');
+    // Valenced's merge mode never removes nested keys. Replace a fresh full snapshot,
+    // preserving every unrelated key, under the single existing write queue.
+    const next={...previous,...patch};await ctx.jsonStorage.set(next,true);
+    let disk=await ctx.jsonStorage.get();if(!storageEqual(disk,next)){
+      disk=await ctx.jsonStorage.get();if(!storageEqual(disk,next))throw Error('Disk verification failed');
+    }
+  }
+  let storageNotice='';
+  function persist(){const ctx=ctxRef,snapshot={strictCategoryCollapse:enabled,configVersion:25,customChannelHiding:hideEnabled,hidden:cleanHidden(hidden),hideUnselectedVoicePreviews:voicePreviewEnabled};if(!ctx||!alive||!ready)return Promise.resolve(false);saveQueue=saveQueue.catch(()=>{}).then(()=>writeVerified(ctx,snapshot));return saveQueue.then(()=>{storageNotice='';return true;},()=>{storageNotice='Could not verify saved preferences. Use Retry saving before restarting.';hideLast=storageNotice;return false;});}
   function changeHidden(g,kind,id,name,remove=false,owner=account()){
-    if(!owner||owner!==account()||!snow(g)||!snow(id)||!['channels','categories'].includes(kind))return false;
+    if(!ready||!alive||!owner||owner!==account()||!snow(g)||!snow(id)||!['channels','categories'].includes(kind))return false;
     const gs=hidden[owner]??(hidden[owner]={});const item=gs[g]??(gs[g]={name:guildName(g),channels:{},categories:{}});
     if(remove)delete item[kind][id];else item[kind][id]=String(name||'Unknown channel').slice(0,120);
     if(!Object.keys(item.channels).length&&!Object.keys(item.categories).length)delete gs[g];if(!Object.keys(gs).length)delete hidden[owner];
     refreshHidden(g,owner);persist();return true;
   }
-  function restoreGuild(g,owner=account()){if(!owner||owner!==account()||!snow(g))return;delete hidden[owner]?.[g];refreshHidden(g,owner);persist();}
+  function restoreGuild(g,owner=account()){if(!ready||!alive||!owner||owner!==account()||!snow(g))return;delete hidden[owner]?.[g];refreshHidden(g,owner);persist();}
   function createHiding(patcher,proto,S,getList){
-    let live=true,lastOwner=null;const undo=[],tracked=new Map(),ordered=new Map(),pending=new Map();let errors=0,changes=0,categoryChanges=0,cached=0,calls=0,orderSkips=0,refreshes=0,refreshSkips=0,notifications=0,refreshNote="No local refresh requested";const orderShapes=new Set(),MAX=4096;
-    function restoreTracked(g=null){for(const [row,r] of tracked){if(g&&r.guild!==g)continue;try{if(row.renderLevel===1&&rowId(row)===r.id&&writable(row,'renderLevel'))row.renderLevel=r.level;}catch(_){}tracked.delete(row);}for(const [m,r] of ordered){if(g&&r.guild!==g)continue;try{if(m.sortedNamedCategories===r.applied&&r.applied.length===r.expected.length&&r.applied.every((x,i)=>x===r.expected[i]))Object.defineProperty(m,'sortedNamedCategories',r.descriptor);}catch(_){}ordered.delete(m);}}
+    let live=true,lastOwner=null;const undo=[],tracked=new Map(),ordered=new Map(),pending=new Map();let failures=0,pauseUntil=0,evictions=0,errors=0,changes=0,categoryChanges=0,cached=0,calls=0,orderSkips=0,refreshes=0,refreshSkips=0,notifications=0,refreshNote="No local refresh requested";const orderShapes=new Set(),MAX=4096;
+    function restoreRow(row,r){try{if(row.renderLevel===1&&rowId(row)===r.id&&row.category===r.cat&&writable(row,'renderLevel'))row.renderLevel=r.level;}catch(_){}tracked.delete(row);}
+    function restoreOrder(m,r){try{if(m.sortedNamedCategories===r.applied&&r.applied.length===r.expected.length&&r.applied.every((x,i)=>x===r.expected[i]))Object.defineProperty(m,'sortedNamedCategories',r.descriptor);}catch(_){}ordered.delete(m);}
+    function restoreTracked(g=null){for(const [row,r] of tracked)if(!g||r.guild===g)restoreRow(row,r);for(const [m,r] of ordered)if(!g||r.guild===g)restoreOrder(m,r);}
+    function prune(m,g,work){const present=new Set(work.flatMap(([,cat])=>entries(cat?.channels).map(([,row])=>row)));for(const [row,r] of tracked)if(r.guild===g&&!present.has(row))restoreRow(row,r);for(const [old,r] of ordered)if(r.guild===g&&old!==m)restoreOrder(old,r);}
+    function makeRoom(g){if(tracked.size<MAX)return true;for(const [row,r] of tracked)if(r.guild!==g){restoreRow(row,r);evictions++;if(tracked.size<MAX)return true;}return false;}
     function restoreAll(){restoreTracked();pending.clear();}
-    function currentOwner(){return snow(safe(()=>S.UserStore.getCurrentUser().id));}
+    function currentOwner(){const current=safe(stores);if(!current||current.UserStore!==S.UserStore||current.ChannelListStore!==S.ChannelListStore)return null;return snow(safe(()=>S.UserStore.getCurrentUser().id));}
     function currentGuild(){return snow(safe(()=>S.SelectedGuildStore.getGuildId()))||snow(safe(()=>S.SelectedGuildStore.getLastSelectedGuildId()));}
     // Only reset the exact native presentation caches already recognized by the fresh-model filter.
     // No synthetic Discord actions, server mutations, polling, or cache changes for other guilds.
@@ -194,9 +435,9 @@
     }
     function prepareRefresh(m,g,owner){
       if(pending.get(g)!==owner||currentOwner()!==owner||currentGuild()!==g)return false;
-      pending.delete(g);const plan=cachePlan(m,g);if(!plan){restoreTracked(g);refreshSkips++;refreshNote='Unsupported cache shape — reopen server';return false;}
-      restoreTracked(g);const applied=[];
-      try{for(const [o,k,v] of plan){if(v===null)continue;o[k]=null;if(o[k]!==null)throw Error('Cache not reset');applied.push([o,k,v]);}refreshes++;refreshNote='Presentation cache reset';return true;}
+      pending.delete(g);const plan=cachePlan(m,g);if(!plan){refreshSkips++;refreshNote='Unsupported cache shape — reopen server';return false;}
+      const applied=[];
+      try{for(const [o,k,v] of plan){if(v===null)continue;o[k]=null;if(o[k]!==null)throw Error('Cache not reset');applied.push([o,k,v]);}restoreTracked(g);refreshes++;refreshNote='Presentation cache reset';return true;}
       catch(_){for(const [o,k,v] of applied.reverse())try{if(o[k]===null)o[k]=v;}catch(_){}refreshSkips++;refreshNote='Cache reset failed — reopen server';return false;}
     }
     function request(g,owner){
@@ -204,10 +445,10 @@
       if(pending.size>=128&&!pending.has(g))pending.delete(pending.keys().next().value);
       pending.set(g,owner);
       if(currentGuild()!==g){refreshNote='Queued until server opens';return false;}
-      const store=S.ChannelListStore;if(typeof store?.getGuild!=='function'||typeof store.emitChange!=='function'){restoreTracked(g);refreshSkips++;refreshNote='Native list notification unavailable — reopen server';return false;}
+      const store=S.ChannelListStore;if(typeof store?.getGuild!=='function'||typeof store.emitChange!=='function'){refreshSkips++;refreshNote='Native list notification unavailable — reopen server';return false;}
       try{const before=refreshes;const result=store.getGuild(g);if(currentOwner()!==owner||currentGuild()!==g)return false;
         // The getter hook normally consumes the queued request. Also support a store facade returning the model directly.
-        if(pending.get(g)===owner)process(result,[g]);
+        if(pending.get(g)===owner){preProcess(result,[g]);process(result,[g]);}
         if(refreshes===before)return false;
         store.emitChange();notifications++;refreshNote='Local list refresh notified';return true;
       }catch(_){refreshSkips++;refreshNote='Refresh failed — reopen server';return false;}
@@ -234,33 +475,59 @@
       }
       const next=raw.filter(x=>!targets.has(identify(x)));
       if(next.length===raw.length){if(!ordered.has(m))orderSkips++;return;}
-      if(ordered.size>=512&&!ordered.has(m)){orderSkips++;return;}
+      if(ordered.size>=512&&!ordered.has(m)){for(const [old,r] of ordered){if(r.guild!==g){restoreOrder(old,r);evictions++;break;}}if(ordered.size>=512){orderSkips++;return;}}
       const prev=ordered.get(m);const descriptor=prev&&raw===prev.applied?prev.descriptor:d;
       try{m.sortedNamedCategories=next;if(m.sortedNamedCategories===next){ordered.set(m,{descriptor,applied:next,expected:next.slice(),guild:g});categoryChanges+=raw.length-next.length;}}catch(_){orderSkips++;}
     }
-    function process(result,args){calls++;const owner=snow(safe(()=>S.UserStore.getCurrentUser().id));if(owner!==lastOwner){restoreAll();lastOwner=owner;}if(!owner)return;const m=result?.guildChannels??result;if(!obj(m?.categories))return;const g=snow(m.id)||snow(args?.[0]);const cur=snow(safe(()=>S.SelectedGuildStore.getGuildId()))||snow(safe(()=>S.SelectedGuildStore.getLastSelectedGuildId()));if(!g||g!==cur)return;if(pending.get(g)===owner)prepareRefresh(m,g,owner);const list=getList(g);if(!list)return;if(!['rows','sections','allChannelsById'].every(k=>Object.prototype.hasOwnProperty.call(m,k)&&m[k]===null)){cached++;return;}
+    function preProcess(result,args){
+      if(!live||Date.now()<pauseUntil)return;
+      const owner=currentOwner();if(owner!==lastOwner){restoreAll();lastOwner=owner;failures=0;pauseUntil=0;}if(!owner)return;
+      const m=result?.guildChannels??result,g=snow(m?.id)||snow(args?.[0]);if(!obj(m?.categories)||!g||g!==currentGuild())return;
+      if(pending.get(g)===owner){prepareRefresh(m,g,owner);return;}
+      const list=getList(g);if(!list)return;
+      const cats=[...entries(m.categories).map(([,c])=>c),m.noParentCategory,m.recentsCategory,m.favoritesCategory,m.voiceChannelsCategory].filter(obj);
+      const cached=m.rows!==null||m.sections!==null||m.allChannelsById!==null||cats.some(c=>c.shownChannelIds!==null);
+      if(!cached)return;
+      const wanted=(id,parent)=>!!(id&&(Object.prototype.hasOwnProperty.call(list.channels,id)||(parent&&Object.prototype.hasOwnProperty.call(list.categories,parent))));
+      const needs=cats.some(cat=>entries(cat.channels).some(([key,row])=>{const id=rowId(row);return id&&id===snow(key)&&row.category===cat&&wanted(id,parentId(row))&&writable(row,'renderLevel')&&([2,3,4].includes(row.renderLevel)||row.renderLevel===1&&shownContains(cat,id));}));
+      if(needs){const now=Date.now(),prev=cacheAttempts.get(m);if(prev!=null&&now-prev<1000)return;cacheAttempts.set(m,now);pending.set(g,owner);prepareRefresh(m,g,owner);}
+    }
+    const cacheAttempts=new WeakMap();
+    function process(result,args){if(!live||Date.now()<pauseUntil)return;calls++;const owner=currentOwner();if(owner!==lastOwner){restoreAll();lastOwner=owner;}if(!owner)return;const m=result?.guildChannels??result;if(!obj(m?.categories))return;const g=snow(m.id)||snow(args?.[0]);const cur=snow(safe(()=>S.SelectedGuildStore.getGuildId()))||snow(safe(()=>S.SelectedGuildStore.getLastSelectedGuildId()));if(!g||g!==cur)return;const list=getList(g);if(!list)return;if(!['rows','sections','allChannelsById'].every(k=>Object.prototype.hasOwnProperty.call(m,k)&&m[k]===null)){cached++;return;}
       const normal=entries(m.categories).filter(([k,c])=>snow(k)&&obj(c));const excluded=new Set([m.recentsCategory,m.favoritesCategory,m.voiceChannelsCategory,m.guildActionSection,m.channelNoticeSection]);
       const targets=new Set();const work=[...normal];if(obj(m.noParentCategory))work.push([null,m.noParentCategory]);for(const synthetic of [m.recentsCategory,m.favoritesCategory,m.voiceChannelsCategory])if(obj(synthetic))work.push([null,synthetic]);
+      prune(m,g,work);
       for(const [catId,cat] of work){if(!obj(cat)||cat.shownChannelIds!==null||typeof cat.getShownChannelIds!=='function')continue;const real=catId&&!excluded.has(cat);const hideCat=!!(real&&Object.prototype.hasOwnProperty.call(list.categories,catId));let matched=0,unmatched=0;
-        for(const [key,row] of entries(cat.channels)){if(!obj(row)||row.category!==cat||rowId(row)!==snow(key)||row.record?.type===4){unmatched++;continue;}const id=rowId(row),parent=parentId(row);if(real&&parent!==catId){unmatched++;continue;}const manual=Object.prototype.hasOwnProperty.call(list.channels,id)||!!(parent&&Object.prototype.hasOwnProperty.call(list.categories,parent));if(!manual){unmatched++;continue;}matched++;if(![2,3,4].includes(row.renderLevel)||!writable(row,'renderLevel'))continue;if(tracked.size>=MAX)continue;const old=tracked.get(row);if(!old||row.renderLevel!==1)tracked.set(row,{id,level:row.renderLevel,guild:g});row.renderLevel=1;changes++;}
+        for(const [key,row] of entries(cat.channels)){if(!obj(row)||row.category!==cat||rowId(row)!==snow(key)||row.record?.type===4){unmatched++;continue;}const id=rowId(row),parent=parentId(row);if(real&&parent!==catId){unmatched++;continue;}const manual=Object.prototype.hasOwnProperty.call(list.channels,id)||!!(parent&&Object.prototype.hasOwnProperty.call(list.categories,parent));if(!manual){unmatched++;continue;}matched++;if(![2,3,4].includes(row.renderLevel)||!writable(row,'renderLevel'))continue;if(!tracked.has(row)&&!makeRoom(g)){orderSkips++;continue;}if(typeof runtime!=='undefined'&&runtime?.active)runtime.releaseRow(row);if(![2,3,4].includes(row.renderLevel))continue;tracked.set(row,{id,level:row.renderLevel,guild:g,cat});row.renderLevel=1;changes++;}
         if(hideCat&&unmatched===0&&matched===entries(cat.channels).length&&entries(cat.channels).every(([,r])=>r.renderLevel===1))targets.add(catId);
       }
       hideHeaders(m,normal,targets,g);
     }
-    function start(){try{const onUser=()=>{const a=snow(safe(()=>S.UserStore.getCurrentUser().id));if(a!==lastOwner){restoreAll();lastOwner=a;}};lastOwner=snow(safe(()=>S.UserStore.getCurrentUser().id));if(typeof S.UserStore?.addChangeListener==='function'&&typeof S.UserStore?.removeChangeListener==='function'){S.UserStore.addChangeListener(onUser);undo.push(()=>S.UserStore.removeChangeListener(onUser));}for(const k of ['getGuild','getGuildChannelRowsOnly']){if(typeof proto?.[k]!=='function')continue;const cancel=patcher.instead(proto,k,function(args,original){const result=Reflect.apply(original,this,args);if(live)try{process(result,args);}catch(_){if(++errors>=3){live=false;setTimeout(stop,0);}}return result;});if(typeof cancel!=='function')throw Error('No cleanup');undo.push(cancel);}if(typeof proto?.getGuild!=='function'&&typeof proto?.getGuildChannelRowsOnly!=='function')throw Error('No getter');}catch(e){stop();throw e;}}
+    function guarded(fn,result,args){if(!live||Date.now()<pauseUntil)return;try{fn(result,args);if(fn===process)failures=0;}catch(_){errors++;if(++failures>=3)pauseUntil=Date.now()+Math.min(15000,1000*Math.pow(2,Math.min(4,failures-3)));}}
+    function start(){try{const onUser=()=>{const a=currentOwner();if(a!==lastOwner){restoreAll();lastOwner=a;failures=0;pauseUntil=0;}};lastOwner=currentOwner();if(typeof S.UserStore?.addChangeListener==='function'&&typeof S.UserStore?.removeChangeListener==='function'){S.UserStore.addChangeListener(onUser);undo.push(()=>S.UserStore.removeChangeListener(onUser));}let count=0;for(const k of ['getGuild','getGuildChannelRowsOnly']){if(typeof proto?.[k]!=='function')continue;undo.push(subscribeList(patcher,proto,k,0,(r,a)=>guarded(preProcess,r,a)));undo.push(subscribeList(patcher,proto,k,20,(r,a)=>guarded(process,r,a)));count++;}if(!count)throw Error('No getter');}catch(e){stop();throw e;}}
     function stop(){live=false;for(const f of undo.splice(0).reverse())try{f();}catch(_){}restoreAll();}
-    return {start,stop,restoreAll,request,requestAll,process,report:()=>`Getter calls: ${calls}\nHidden row changes: ${changes}\nCategory headers omitted from order: ${categoryChanges}\nUnrecognized/unchanged category order: ${orderSkips}\nOrder shapes: ${[...orderShapes].join(' | ')||'none'}\nCached models skipped: ${cached}\nLocal cache refreshes: ${refreshes}\nList notifications: ${notifications}\nRefresh skips: ${refreshSkips}\nRefresh status: ${refreshNote}\nErrors: ${errors}`,get active(){return live;}};
+    return {start,stop,restoreAll,request,requestAll,process,report:()=>`Getter calls: ${calls}\nHidden row changes: ${changes}\nCategory headers omitted from order: ${categoryChanges}\nUnrecognized/unchanged category order: ${orderSkips}\nOrder shapes: ${[...orderShapes].join(' | ')||'none'}\nCached models skipped: ${cached}\nLocal cache refreshes: ${refreshes}\nList notifications: ${notifications}\nRefresh skips: ${refreshSkips}\nRefresh status: ${refreshNote}\nTracking evictions: ${evictions}\nRetry backoff: ${Math.max(0,Math.ceil((pauseUntil-Date.now())/1000))}s\nErrors: ${errors}`,get active(){return live;}};
   }
   function refreshHidden(g=guildNow(),owner=account()){if(!g||!owner)return false;if(!hideRuntime?.active&&hideEnabled)activateHide();return hideRuntime?.request(g,owner)===true;}
-  function stopHide(){if(hideTimer!==null){clearTimeout(hideTimer);hideTimer=null;}hideRuntime?.stop();hideRuntime=null;stopMenus();}
-  function activateHide(){if(!alive||!hideEnabled)return true;if(hideRuntime?.active)return true;try{const S=stores();if(!snow(safe(()=>S.UserStore.getCurrentUser().id))||typeof S.ChannelListStore?.getGuild!=='function'||typeof S.SelectedGuildStore?.getGuildId!=='function')throw Error('Discord not ready');const proto=findProto();if(!proto)throw Error('Open a server first');hideRuntime=createHiding(valenced.patcher,proto,S,g=>hideEnabled&&!reveal?currentList()[g]:null);hideRuntime.start();startMenus();hideLast='Active. Local refresh on visibility changes.';return true;}catch(e){hideRuntime?.stop();hideRuntime=null;hideLast='Waiting for a compatible server.';return false;}}
-  function scheduleHide(delay=1500){if(hideTimer!==null)clearTimeout(hideTimer);hideTimer=null;if(!alive||!hideEnabled)return;hideTimer=setTimeout(()=>{hideTimer=null;if(!activateHide())scheduleHide(Math.min(30000,Math.max(1500,delay*2)));},delay);}
-  function toggleHide(v){hideEnabled=v===true;reveal=false;if(hideEnabled){if(!activateHide())scheduleHide();else refreshHidden();}else{refreshHidden();stopHide();hideLast='Off. Reopen the server if a cached list remains.';}return persist();}
+  let hideWatch=null,hideIdentity=null,hideEntry=null,hideAttemptAt=0,hideEntryTarget=null,hideAttempts=0;
+  function stopHide(){if(hideTimer!==null){clearTimeout(hideTimer);hideTimer=null;}if(hideWatch!==null){clearInterval(hideWatch);hideWatch=null;}hideRuntime?.stop();hideRuntime=null;hideIdentity=null;hideEntry=null;hideAttemptAt=0;hideEntryTarget=null;hideAttempts=0;stopMenus();}
+  function observeHide(){if(!alive||!hideEnabled)return;const now=collapseSnapshot(),g=snow(safe(()=>now.S.SelectedGuildStore.getGuildId())),key=entryKey(now.owner,g);
+    if(!sameCollapseIdentity(now,hideIdentity)){hideRuntime?.stop();hideRuntime=null;hideIdentity=now;hideEntry=null;hideAttemptAt=0;hideEntryTarget=null;hideAttempts=0;stopMenus();}
+    if(key!==hideEntryTarget){hideEntryTarget=key;hideEntry=null;hideAttemptAt=0;hideAttempts=0;}if(!key)return;if(!hideRuntime?.active){if(!activateHide())return;}
+    if(!menuCancel)startMenus();if(hideEntry===key||Date.now()<hideAttemptAt||hideAttempts>=4)return;
+    const id=snow(safe(()=>now.S.SelectedChannelStore.getChannelId())),record=id&&safe(()=>now.S.ChannelStore.getChannel(id));if((snow(record?.guild_id)||snow(record?.guildId))!==g)return;
+    // Also refresh entries without rules: a previously used account may have left
+    // stale cached rows or omitted headers behind. Never poll a stable list.
+    hideAttempts++;hideAttemptAt=Date.now()+2000;if(hideRuntime.request(g,now.owner))hideEntry=key;
+  }
+  function activateHide(){if(!alive||!hideEnabled)return true;if(hideWatch===null)hideWatch=setInterval(()=>safe(observeHide),1000);if(hideRuntime?.active)return true;try{const S=stores();if(!snow(safe(()=>S.UserStore.getCurrentUser().id))||typeof S.ChannelListStore?.getGuild!=='function'||typeof S.SelectedGuildStore?.getGuildId!=='function')throw Error('Discord not ready');const proto=actualCollapseProto(S);if(!proto)throw Error('Open a server first');hideIdentity=collapseSnapshot();hideRuntime=createHiding(valenced.patcher,proto,S,g=>hideEnabled&&!reveal?currentList()[g]:null);hideRuntime.start();startMenus();hideLast='Active. Local refresh on visibility changes.';return true;}catch(e){hideRuntime?.stop();hideRuntime=null;hideLast='Waiting for a compatible server.';return false;}}
+  function scheduleHide(delay=750){if(hideTimer!==null)clearTimeout(hideTimer);hideTimer=null;if(!alive||!hideEnabled)return;hideTimer=setTimeout(()=>{hideTimer=null;if(!activateHide())scheduleHide(Math.min(3000,Math.max(750,delay*2)));else observeHide();},delay);}
+  function toggleHide(v){if(!ready||!alive)return Promise.resolve(false);hideEnabled=v===true;reveal=false;if(hideEnabled){if(!activateHide())scheduleHide();else observeHide();}else{refreshHidden();stopHide();hideLast='Off. Reopen the server if a cached list remains.';}return persist();}
   function setReveal(v){reveal=v===true;if(!hideRuntime?.active&&hideEnabled)activateHide();hideRuntime?.requestAll(account(),Object.keys(currentList()));}
   let menuCancel=null;const menuStats={attempts:0,added:0};
   function stopMenus(){try{menuCancel?.();}catch(_){}menuCancel=null;menuHooks=0;}
   function sheetTarget(key,props){if(typeof key!=='string'||!/channel|category/i.test(key)||/message|permission|invite|notification|settings|edit|create|delete|thread/i.test(key)||!obj(props))return null;const id=snow(props.channel?.id)||snow(props.category?.id)||snow(props.channelId)||snow(props.categoryId)||snow(props.channel_id);const rec=id&&channelRecord(id),g=recordGuild(rec),a=account();if(!id||!g||!a||g!==guildNow()||!Number.isInteger(rec?.type)||[1,3,10,11,12].includes(rec.type))return null;return {id,g,a,name:rec.name,kind:rec.type===4?'categories':'channels'};}
-  function addMenuRow(tree,t){const R=valenced.react.React,D=valenced.discord.design.Design;const Row=D.ActionSheetRow,Group=Row?.Group;if(!R.isValidElement(tree)||!Row||!Group)return tree;let done=false;const exists=!!currentList()[t.g]?.[t.kind]?.[t.id];const item=R.createElement(Row,{key:'six-qol-hide',label:exists?'Unhide '+(t.kind==='categories'?'Category':'Channel'):'Hide '+(t.kind==='categories'?'Category':'Channel'),onPress:()=>{if(t.a!==account()||!hideEnabled)return;safe(()=>valenced.discord.actions.ActionSheetActionCreators.hideActionSheet());const apply=()=>{if(changeHidden(t.g,t.kind,t.id,t.name,exists,t.a))safe(()=>valenced.discord.actions.ToastActionCreators.open('six-qol-hide',{text:'Saved. Channel list refresh requested.'}));};if(!exists&&t.kind==='categories')valenced.react.ReactNative.Alert.alert('Hide category?', 'Hide this category and its channels locally?', [{text:'Cancel',style:'cancel'},{text:'Hide',onPress:apply}]);else apply();}});
+  function addMenuRow(tree,t){const R=valenced.react.React,D=valenced.discord.design.Design;const Row=D.ActionSheetRow,Group=Row?.Group;if(!R.isValidElement(tree)||!Row||!Group)return tree;let done=false;const exists=!!currentList()[t.g]?.[t.kind]?.[t.id];const item=R.createElement(Row,{key:'six-qol-hide',label:exists?'Unhide '+(t.kind==='categories'?'Category':'Channel'):'Hide '+(t.kind==='categories'?'Category':'Channel'),onPress:()=>{if(t.a!==account()||!hideEnabled)return;safe(()=>valenced.discord.actions.ActionSheetActionCreators.hideActionSheet());const apply=()=>{if(changeHidden(t.g,t.kind,t.id,t.name,exists,t.a))safe(()=>valenced.discord.actions.ToastActionCreators.open('six-qol-hide',{text:'Channel list refresh requested. Check settings for save errors.'}));};if(!exists&&t.kind==='categories')valenced.react.ReactNative.Alert.alert('Hide category?', 'Hide this category and its channels locally?', [{text:'Cancel',style:'cancel'},{text:'Hide',onPress:apply}]);else apply();}});
     function walk(node,depth=0){if(depth>24||done)return node;if(Array.isArray(node)){let changed=false;const out=node.map(x=>{const n=walk(x,depth+1);if(n!==x)changed=true;return n});return changed?out:node;}if(!R.isValidElement(node))return node;const typeName=node.type?.displayName||node.type?.name||'';if(node.type===Group||typeName==='ActionSheetRowGroup'){const ch=R.Children.toArray(node.props.children);if(ch.some(x=>x?.key==='six-qol-hide')){done=true;return node;}done=true;return R.cloneElement(node,{},...ch,item);}const old=node.props?.children,next=walk(old,depth+1);return next===old?node:R.cloneElement(node,{},next);}
     const result=walk(tree);if(done)menuStats.added++;return result;}
   function wrapSheet(module,t){if(!module||!hideEnabled||!alive)return module;const R=valenced.react.React,original=module.default;function wrap(fn,depth=0){return function(props){const tree=Reflect.apply(fn,this,[props]);if(!alive||!hideEnabled||account()!==t.a)return tree;try{const actual=sheetTarget('channel',props)||t;if(actual.id!==t.id)return tree;const result=addMenuRow(tree,t);if(result!==tree)return result;const typ=tree?.type;if(depth<2&&typ!==fn&&typeof typ==='function'&&/channel|category/i.test(typ.name||typ.displayName||'')){const Inner=wrap(typ,depth+1);return R.createElement(Inner,{...tree.props,key:tree.key});}return tree;}catch(_){return tree;}};}
@@ -274,8 +541,8 @@
   const blockOn=v=>BLOCK_KEYS.some(k=>v?.[k]===true);
   const blockEqual=(a,b)=>BLOCK_KEYS.every(k=>a?.[k]===b?.[k]);
   const cleanBlock=v=>Object.fromEntries(entries(v).filter(([a,b])=>snow(a)&&obj(b)).map(([a,b])=>[a,normalizeBlock(b)]));
-  let blockPrefs={},blockDrafts={},blockBusy=false,blockError='',blockReady=false,blockWatcher=null,blockTimer=null,blockHooks=[],blockPatched=new WeakSet(),blockGeneration=0,blockStatus='Off',blockPending=new Set();
-  let blockCache=new Map(),blockCacheOwner=null;
+  let blockPrefs={},blockDrafts={},blockBusy=false,blockError='',blockReady=false,blockWatcher=null,blockTimer=null,blockHooks=[],blockPatched=new WeakSet(),blockGeneration=0,blockStatus='Off',blockPending=new Set(),blockRetryTimer=null,blockRetryDelay=2000;
+  let blockCache=new Map(),blockCacheOwner=null,blockSessionWatch=null,blockSession=null;
   const newBlockStats=()=>({rows:0,blockedGroups:0,ignoredGroups:0,direct:0,blockedReplies:0,ignoredReplies:0,unknownReplies:0,authorCacheHits:0,mixedGroups:0,errors:0});
   let blockStats=newBlockStats();
   const blockFor=a=>blockPrefs[a]??blockDefaults();
@@ -316,35 +583,39 @@
     const target=blockReference(m,S,ch);const b=f.hideBlockedReplies&&blockRelationship(S,target,'isBlocked'),i=f.hideIgnoredReplies&&blockRelationship(S,target,'isIgnored');
     if(b||i){if(b)blockStats.blockedReplies++;if(i)blockStats.ignoredReplies++;return true;}return false;
   }
-  function stopBlock(){blockGeneration++;if(blockTimer!==null)clearTimeout(blockTimer);blockTimer=null;safe(()=>blockWatcher?.());blockWatcher=null;for(const c of blockHooks.splice(0).reverse())safe(c);blockPatched=new WeakSet();blockCache.clear();blockCacheOwner=null;}
+  function stopBlock(){blockGeneration++;if(blockSessionWatch!==null)clearInterval(blockSessionWatch);blockSessionWatch=null;blockSession=null;if(blockRetryTimer!==null)clearTimeout(blockRetryTimer);blockRetryTimer=null;blockRetryDelay=2000;if(blockTimer!==null)clearTimeout(blockTimer);blockTimer=null;safe(()=>blockWatcher?.());blockWatcher=null;for(const c of blockHooks.splice(0).reverse())safe(c);blockPatched=new WeakSet();blockCache.clear();blockCacheOwner=null;}
+  function watchBlockSession(){if(blockSessionWatch!==null)return;
+    const snapshot=()=>{const S=safe(stores);return [S?.UserStore,S?.MessageStore,S?.RelationshipStore];};blockSession=snapshot();
+    blockSessionWatch=setInterval(()=>{if(!alive||!blockReady)return;const next=snapshot();if(next.some((v,i)=>v!==blockSession?.[i])){stopBlock();blockStatus='Session changed — waiting for ChatManager';scheduleBlock(750);}},1500);
+  }
   function startBlock(){
     if(!alive||!blockReady||!Object.values(blockPrefs).some(blockOn)||blockWatcher||blockHooks.length)return;
-    const gen=blockGeneration;blockStatus='Waiting for ChatManager';
+    watchBlockSession();const gen=blockGeneration;blockStatus='Waiting for ChatManager';
     try{const f=valenced.modules.finders;blockWatcher=f.getModules(f.filters.withName('ChatManager'),m=>{
       if(!alive||gen!==blockGeneration)return;
       for(const cls of [m,m?.default,m?.ChatManager]){const p=cls?.prototype;if(!p||typeof p.createRow!=='function'||blockPatched.has(p))continue;
         try{const cancel=valenced.patcher.instead(p,'createRow',function(args,original){
           try{if(alive&&gen===blockGeneration){const a=account();if(a!==blockCacheOwner){blockCache.clear();blockCacheOwner=a;}const f=a&&blockPrefs[a];if(blockOn(f)&&blockFilter(args[0],stores(),f,a))return;}}
           catch(_){blockStats.errors++;}return Reflect.apply(original,this,args);
-        });if(typeof cancel!=='function')throw Error('Cleanup unavailable');blockPatched.add(p);blockHooks.push(cancel);blockStatus='Hook attached';}catch(_){blockStats.errors++;blockStatus='Hook failed';}
+        });if(typeof cancel!=='function')throw Error('Cleanup unavailable');blockPatched.add(p);blockHooks.push(cancel);blockStatus='Hook attached';if(blockRetryTimer!==null)clearTimeout(blockRetryTimer);blockRetryTimer=null;blockRetryDelay=2000;}catch(_){blockStats.errors++;blockStatus='Hook failed';}
       }
     },{initialize:false,max:1});}catch(_){blockStats.errors++;blockStatus='Finder failed';}
+    if(!blockHooks.length&&blockRetryTimer===null){blockRetryTimer=setTimeout(()=>{blockRetryTimer=null;if(!alive||gen!==blockGeneration||blockHooks.length)return;safe(()=>blockWatcher?.());blockWatcher=null;blockGeneration++;blockPatched=new WeakSet();blockStatus='Retrying ChatManager attachment';const delay=blockRetryDelay;blockRetryDelay=Math.min(15000,delay*2);scheduleBlock(delay);},2500);}
   }
-  function scheduleBlock(delay=2000){if(!alive||!blockReady||blockTimer!==null||!Object.values(blockPrefs).some(blockOn)||blockWatcher||blockHooks.length)return;blockTimer=setTimeout(()=>{blockTimer=null;if(!alive||!blockReady)return;const S=safe(stores);if(snow(safe(()=>S.UserStore.getCurrentUser().id))&&typeof safe(()=>S.RelationshipStore.isBlocked)==='function'&&typeof safe(()=>S.RelationshipStore.isIgnored)==='function'&&typeof safe(()=>S.MessageStore.getMessage)==='function'&&typeof safe(()=>S.ChannelStore.getChannel)==='function')startBlock();if(!blockWatcher&&!blockHooks.length)scheduleBlock(Math.min(30000,Math.max(2000,delay*2)));},delay);}
+  function scheduleBlock(delay=2000){if(!alive||!blockReady||blockTimer!==null||!Object.values(blockPrefs).some(blockOn)||blockWatcher||blockHooks.length)return;blockTimer=setTimeout(()=>{blockTimer=null;if(!alive||!blockReady)return;const S=safe(stores);if(snow(safe(()=>S.UserStore.getCurrentUser().id))&&typeof safe(()=>S.RelationshipStore.isBlocked)==='function'&&typeof safe(()=>S.RelationshipStore.isIgnored)==='function'&&typeof safe(()=>S.MessageStore.getMessage)==='function'&&typeof safe(()=>S.ChannelStore.getChannel)==='function')startBlock();if(!blockWatcher&&!blockHooks.length&&blockRetryTimer===null)scheduleBlock(Math.min(30000,Math.max(2000,delay*2)));},delay);}
   function stageBlock(a,k){if(!alive||!blockReady||!lockReady||lockBusy||isLocked(a)||blockBusy||!a||a!==account()||!BLOCK_KEYS.includes(k))return;const d=normalizeBlock(blockDraft(a));d[k]=!d[k];blockDrafts[a]=d;blockError='';}
   async function saveBlock(a){
     if(!alive||!blockReady||!lockReady||lockBusy||isLocked(a)||blockBusy||!a||a!==account())return false;
-    const ctx=ctxRef,gen=blockGeneration,next=normalizeBlock(blockDraft(a));blockBusy=true;blockError='';
-    // Reuse the original queue, but write ONLY this feature's separate key. Never replace shared storage.
+    const ctx=ctxRef,next=normalizeBlock(blockDraft(a));blockBusy=true;blockError='';
+    // Serialize a verified replacement of this feature's key while preserving every other key.
     try{const snapshot=cleanBlock({...blockPrefs,[a]:next});const task=saveQueue.catch(()=>{}).then(async()=>{
       if(!alive||ctxRef!==ctx||a!==account())throw Error('Account changed before save');
-      await ctx.jsonStorage.set({blockFiltersV26:snapshot});
-      const disk=await ctx.jsonStorage.get();if(!blockEqual(cleanBlock(disk?.blockFiltersV26)[a],next))throw Error('Disk verification failed');
-    });saveQueue=task;await task;if(!alive||ctxRef!==ctx||gen!==blockGeneration)return false;
-    blockPrefs=snapshot;delete blockDrafts[a];blockPending.add(a);if(Object.values(blockPrefs).some(blockOn))startBlock();return true;
+      await writeVerified(ctx,{blockFiltersV26:snapshot});
+    });saveQueue=task;await task;if(!alive||ctxRef!==ctx)return false;
+    blockPrefs=snapshot;delete blockDrafts[a];blockPending.add(a);if(Object.values(blockPrefs).some(blockOn)){if(!blockHooks.length)scheduleBlock(0);}else{stopBlock();blockStatus='Off';}return true;
     }catch(_){blockError='Save could not be verified. Previous active settings retained. Try again before restarting.';return false;}finally{if(ctxRef===ctx)blockBusy=false;}
   }
-  function blockReport(){return ['beta27 · '+blockStatus,'Hooks: '+blockHooks.length,'Rows inspected: '+blockStats.rows,'Hidden blocked groups: '+blockStats.blockedGroups,'Hidden ignored groups: '+blockStats.ignoredGroups,'Hidden direct rows: '+blockStats.direct,'Hidden replies to blocked: '+blockStats.blockedReplies,'Hidden replies to ignored: '+blockStats.ignoredReplies,'Unknown reply authors: '+blockStats.unknownReplies,'Author cache hits: '+blockStats.authorCacheHits,'Mixed groups kept: '+blockStats.mixedGroups,'Errors: '+blockStats.errors].join('\n');}
+  function blockReport(){return ['beta37 · '+blockStatus,'Hooks: '+blockHooks.length,'Rows inspected: '+blockStats.rows,'Hidden blocked groups: '+blockStats.blockedGroups,'Hidden ignored groups: '+blockStats.ignoredGroups,'Hidden direct rows: '+blockStats.direct,'Hidden replies to blocked: '+blockStats.blockedReplies,'Hidden replies to ignored: '+blockStats.ignoredReplies,'Unknown reply authors: '+blockStats.unknownReplies,'Author cache hits: '+blockStats.authorCacheHits,'Mixed groups kept: '+blockStats.mixedGroups,'Errors: '+blockStats.errors].join('\n');}
 
   // Impulse control is independent of the three tested beta26 runtimes.
   const LOCK_KEY='impulseV27', QOL_ID='dev.itstriplesix.six-qol';
@@ -425,11 +696,11 @@
         m.refreshSettings();
         claim=api.claimPlugins(p=>p.id===QOL_ID);if(typeof claim!=='function')throw Error('No claim cleanup');
         claimCancel=claim;shortcutCleanup=()=>{safe(remove);safe(unregister);safe(()=>m.refreshSettings());};guardStatus='Active — open Six’s QoL (locked) in Valenced settings';
-      }catch(_){safe(claim);safe(remove);safe(unregister);claimCancel=null;shortcutCleanup=null;guardStatus='Unavailable — ordinary plugin manager remains accessible';}};
+      }catch(_){safe(claim);safe(remove);safe(unregister);claimCancel=null;shortcutCleanup=null;guardStatus='Unavailable — ordinary plugin manager remains accessible';scheduleGuard(10000);}};
       guardStatus='Waiting for settings shortcut';settingsWait=m.onSettingsModulesLoaded(register)||(()=>{});
     }catch(_){guardStatus='Unavailable — ordinary plugin manager remains accessible';}
   }
-  function scheduleGuard(delay=10000){if(guardTimer!==null)clearTimeout(guardTimer);guardTimer=null;if(!alive||!anyLocked())return;guardTimer=setTimeout(()=>{guardTimer=null;syncGuard();},delay);}
+  function scheduleGuard(delay=10000){if(guardTimer!==null)clearTimeout(guardTimer);guardTimer=null;if(!alive||!anyLocked())return;guardTimer=setTimeout(()=>{guardTimer=null;if(!claimCancel&&!shortcutCleanup&&settingsWait){safe(()=>settingsWait?.());settingsWait=null;}syncGuard();if(!claimCancel&&!guardTimer)scheduleGuard(10000);},delay);}
   async function lockChange(a,mutate){
     if(!alive||!lockReady||lockBusy||blockBusy||!a||a!==account())return false;
     const ctx=ctxRef,prev=locks[a],next=clone(lockFor(a));
@@ -437,8 +708,7 @@
     lockBusy=true;lockError='';
     try{const snapshot=cleanLocks({...locks,[a]:next});const task=saveQueue.catch(()=>{}).then(async()=>{
       if(!alive||ctxRef!==ctx||a!==account())throw Error('Account changed');
-      await ctx.jsonStorage.set({[LOCK_KEY]:snapshot});
-      const disk=await ctx.jsonStorage.get();if(JSON.stringify(cleanLocks(disk?.[LOCK_KEY])[a])!==JSON.stringify(snapshot[a]))throw Error('Disk verification failed');
+      await writeVerified(ctx,{[LOCK_KEY]:snapshot});
     });saveQueue=task;await task;if(!alive||ctxRef!==ctx)return false;
     locks=snapshot;if(locks[a].locked)delete blockDrafts[a];if(!anyLocked())stopGuard();else if(!claimCancel)scheduleGuard(800);return true;
     }catch(_){lockError='Could not verify saved lock state. Previous state retained.';return false;}finally{if(ctxRef===ctx)lockBusy=false;}
@@ -466,7 +736,7 @@
     const confirm=(title,body,fn)=>N.Alert.alert(title,body,[{text:'Cancel',style:'cancel'},{text:'Confirm',onPress:()=>{fn();update();}}]);
     const items=[];if(p!=='home')items.push(row('‹ Back',null,back,''));
     if(p==='home'){items.push(header("Six's QoL"),small('Small improvements to Discord.'),row('Strict Category Collapse',enabled?'Enabled':'Disabled',()=>go('strict')),row('Custom Channel Hiding',hideEnabled?'Enabled':'Disabled',()=>go('hiding')),row('Advanced Block & Ignore',blockOn(blockFor(owner))?'Enabled':'Disabled',()=>go('advanced')));}
-    if(p==='strict'){items.push(header('Strict Category Collapse'),small('Hide activity in collapsed categories. Mentions and the selected channel remain protected.'),switchRow('Enable strict collapse','Existing categories may need one expand/collapse.',enabled,toggle),row('Status / retry',runtime?.active?'Active':last,()=>{if(enabled&&!runtime?.active){stop();if(!activate())schedule();}setNotice(status());update();}),row('Voice preview diagnostic','Counts and field shapes only — no names or IDs.',()=>{setNotice(voicePreviewReport());update();}));}
+    if(p==='strict'){items.push(header('Strict Category Collapse'),small('Hide activity in collapsed categories. Mentions and the selected channel remain protected.'),switchRow('Enable strict collapse','Refreshes the current server on startup and server entry.',enabled,toggle),switchRow('Hide unselected voice previews','Community servers only; selected channels and active voice connection remain protected when identifiable. Applies with strict collapse enabled.',voicePreviewEnabled,toggleVoicePreview),row('Status / retry',runtime?.active?'Active':last,()=>{if(enabled&&!runtime?.active){if(!activate())schedule();}setNotice(status());update();}),row('Repair collapse now','Reattach the hook and refresh the current server without restarting.',()=>{repairCollapse();setNotice(status());update();}),row('Voice preview diagnostic','Counts and field shapes only — no names or IDs.',()=>{setNotice(voicePreviewReport());update();}));}
     if(p==='hiding'){items.push(header('Custom Channel Hiding'),switchRow('Enable channel hiding','Hide selected channels independently of mute or unread status.',hideEnabled,toggleHide),row('Manage hidden servers',`${Object.keys(list).length} servers with saved hidden items`,()=>go('servers')));if(hideEnabled){items.push(switchRow('Temporarily reveal hidden items','Session only; your selections are kept.',reveal,v=>{setReveal(v);}),row('Hide channels or categories','Browse the last opened server as an alternative to long-press.',()=>go('browse')),row('How to use','Long-press a channel or category and choose Hide. To restore, use Manage hidden servers.',()=>N.Alert.alert('How to use','Hiding and unhiding request an immediate local list refresh. If your client cannot refresh its cached list, switch away and back or expand/collapse the category. No mute or server settings are changed.')),row('Refresh current server','Retry the local list refresh without restarting.',()=>{refreshHidden();setNotice(hideRuntime?.report()??hideLast);update();}),row('Test status',hideRuntime?.active?'Active':'Waiting',()=>{if(!hideRuntime?.active)activateHide();setNotice((hideRuntime?.report()??hideLast)+'\nMenu hook: '+menuHooks+'\nMatched sheets: '+menuStats.attempts+'\nMenu insertions: '+menuStats.added);update();}));}}
     if(p==='servers'){items.push(header('Manage hidden servers'),input('Search servers'));const rows=Object.entries(list).filter(([id,v])=>match(guildName(id)==='Server'?v.name:guildName(id))).sort((a,b)=>a[1].name.localeCompare(b[1].name));if(!rows.length)items.push(small('No matching hidden servers.'));for(const [id,v] of rows)items.push(row(guildName(id)==='Server'?v.name:guildName(id),`${count(v,'categories')} categories · ${count(v,'channels')} channels`,()=>go('guild',id)));}
     if(p==='guild'){const v=list[g];items.push(header(v?.name||'Server'),row('Hidden categories',`${count(v,'categories')} saved`,()=>go('items',g,'categories')),row('Hidden channels',`${count(v,'channels')} saved`,()=>go('items',g,'channels')),row('Restore everything in this server','Remove all saved hiding rules for this server.',()=>confirm('Restore all?','Restore all hidden channels and categories in this server?',()=>{restoreGuild(g,owner);go('servers');}), '↺',true));}
@@ -529,16 +799,17 @@
     }
     if(lockError&&['advanced','lock','impulsestats'].includes(p))items.push(small(lockError));
 
+    if(storageNotice)items.push(small(storageNotice));if(storageNotice&&ready)items.push(row('Retry saving channel preferences',null,async()=>{await persist();update();}));
     if(notice)items.push(text(notice,{fontSize:12,lineHeight:18,marginTop:10}));
     return h(N.ScrollView,{key:page.join(':'),keyboardShouldPersistTaps:'handled',contentContainerStyle:{padding:16,paddingBottom:40,gap:8}},...items.map((v,i)=>R.isValidElement(v)?R.cloneElement(v,{key:(p==='lock'||p==='impulsestats')&&v.key!=null?String(v.key):i}):v));
   }
 
-  exports.default=plugin({jsonStorage:{load:true,default:{strictCategoryCollapse:false,configVersion:25,customChannelHiding:false,hidden:{}}},async start(ctx){
-    ctxRef=ctx;alive=true;ready=false;enabled=false;hideEnabled=false;reveal=false;hidden={};blockReady=false;blockPrefs={};blockDrafts={};blockPending=new Set();blockBusy=false;blockError='';blockStatus='Off';blockStats=newBlockStats();locks={};lockReady=false;lockBusy=false;lockError='';guardStatus='Not active';
+  exports.default=plugin({jsonStorage:{load:true,default:{strictCategoryCollapse:false,configVersion:25,customChannelHiding:false,hidden:{},hideUnselectedVoicePreviews:true}},async start(ctx){
+    ctxRef=ctx;alive=true;ready=false;storageNotice='';enabled=false;collapseRebinds=collapseRefreshes=collapseRefreshSkips=0;collapseRefreshNote='No account refresh requested';auditEvents=auditReads=auditNotifications=auditSkips=0;auditLast='No audit yet';entryRefreshes=entrySkips=0;voicePreviewEnabled=true;hideEnabled=false;reveal=false;hidden={};blockReady=false;blockPrefs={};blockDrafts={};blockPending=new Set();blockBusy=false;blockError='';blockStatus='Off';blockStats=newBlockStats();locks={};lockReady=false;lockBusy=false;lockError='';guardStatus='Not active';
     ctx.cleanup(()=>{alive=false;ready=false;blockReady=false;lockReady=false;stopGuard();stopBlock();stopHide();stop();ctxRef=null;enabled=false;hideEnabled=false;reveal=false;});
-    try{const saved=await ctx.jsonStorage.get();if(!alive||ctxRef!==ctx)return;enabled=[17,18,19,20,21,22,23,24,25].includes(saved?.configVersion)&&saved?.strictCategoryCollapse===true;hideEnabled=[18,19,20,21,22,23,24,25].includes(saved?.configVersion)&&saved?.customChannelHiding===true;hidden=cleanHidden(saved?.hidden);blockPrefs=cleanBlock(saved?.blockFiltersV26);blockReady=true;locks=cleanLocks(saved?.[LOCK_KEY]);lockReady=true;}
-    catch(_){last='Could not load preference. Defaulting to off.';}
-    if(!alive||ctxRef!==ctx)return;ready=true;if(enabled){last='Enabled — waiting for Discord to initialize.';schedule(4000);}if(hideEnabled)scheduleHide(1500);if(blockReady)scheduleBlock();if(lockReady&&anyLocked())scheduleGuard();
+    try{const saved=await ctx.jsonStorage.get();if(!alive||ctxRef!==ctx)return;if(!obj(saved)||Array.isArray(saved))throw Error('Unreadable storage');enabled=[17,18,19,20,21,22,23,24,25].includes(saved?.configVersion)&&saved?.strictCategoryCollapse===true;hideEnabled=[18,19,20,21,22,23,24,25].includes(saved?.configVersion)&&saved?.customChannelHiding===true;hidden=cleanHidden(saved?.hidden);voicePreviewEnabled=saved?.hideUnselectedVoicePreviews!==false;blockPrefs=cleanBlock(saved?.blockFiltersV26);blockReady=true;locks=cleanLocks(saved?.[LOCK_KEY]);lockReady=true;}
+    catch(_){blockReady=false;lockReady=false;last='Could not load preferences. Restart before changing settings.';storageNotice=last;return;}
+    if(!alive||ctxRef!==ctx)return;ready=true;if(enabled){last='Enabled — waiting for Discord to initialize.';schedule(750);}if(hideEnabled)scheduleHide(750);if(blockReady)scheduleBlock();if(lockReady&&anyLocked())scheduleGuard();
   },SettingsComponent:Settings});
   return exports;
 })({});
