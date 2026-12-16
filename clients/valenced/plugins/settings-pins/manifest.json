@@ -2,9 +2,9 @@
   "format": 1,
   "id": "dev.itstriplesix.settings-pins",
   "name": "Settings Pins",
-  "description": "Pin plugin settings in the main Valenced section and hide supported non-core shortcuts.",
+  "description": "Pin plugin settings without Developer Mode, add plugins by ID, and optionally manage supported existing shortcuts.",
   "author": "ItsTripleSix",
-  "version": "0.1.4",
+  "version": "0.1.5-beta5",
   "icon": "PuzzlePieceIcon",
   "dependencies": {
     "valenced.api": {
