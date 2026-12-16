@@ -35,11 +35,11 @@
     },
     "dev.itstriplesix.settings-pins": {
       "name": "Settings Pins",
-      "description": "Pin plugin settings without Developer Mode, add plugins by ID, and optionally manage supported existing shortcuts.",
+      "description": "Automatically discover installed plugins and pin their settings without Developer Mode; optionally manage supported existing shortcuts.",
       "author": "ItsTripleSix",
       "icon": "PuzzlePieceIcon",
       "channels": {
-        "latest": "0.1.5-beta5"
+        "latest": "0.1.5-beta6"
       },
       "versions": {
         "0.1.0": {
@@ -149,6 +149,25 @@
           "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.settings-pins@0.1.5-beta5.zip",
           "sha256": "9aa0af88a6480c83caa058bcd607ab9310999770fafc822b6fc8c38c7175a5b3",
           "size": 8292,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            },
+            "valenced.settings": {
+              "version": "*"
+            },
+            "valenced.settings.plugins": {
+              "version": "*"
+            }
+          }
+        },
+        "0.1.5-beta6": {
+          "url": "https://raw.githubusercontent.com/OnlyTripleSix/discord-addons/main/clients/valenced/packages/dev.itstriplesix.settings-pins@0.1.5-beta6.zip",
+          "sha256": "f72eb54948d25295e5ad1abdaf55a5472b6a6166daff0355ec29fae48c84be8c",
+          "size": 8994,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"

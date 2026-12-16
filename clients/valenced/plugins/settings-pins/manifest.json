@@ -2,9 +2,9 @@
   "format": 1,
   "id": "dev.itstriplesix.settings-pins",
   "name": "Settings Pins",
-  "description": "Pin plugin settings without Developer Mode, add plugins by ID, and optionally manage supported existing shortcuts.",
+  "description": "Automatically discover installed plugins and pin their settings without Developer Mode; optionally manage supported existing shortcuts.",
   "author": "ItsTripleSix",
-  "version": "0.1.5-beta5",
+  "version": "0.1.5-beta6",
   "icon": "PuzzlePieceIcon",
   "dependencies": {
     "valenced.api": {

@@ -1,7 +1,7 @@
 (function(exports){
   'use strict';
   Object.defineProperty(exports,Symbol.toStringTag,{value:'Module'});
-  const ID='dev.itstriplesix.settings-pins',PREFIX='ITS666_VALENCED_PIN_',VERSION='0.1.5-beta5';
+  const ID='dev.itstriplesix.settings-pins',PREFIX='ITS666_VALENCED_PIN_',VERSION='0.1.5-beta6';
   const KNOWN=[
     ['dev.itstriplesix.account-switcher','Account Switcher','UserIcon'],
     ['dev.itstriplesix.purge-tools','Purge Tools','TrashIcon'],
@@ -36,7 +36,8 @@
     if(!object(raw))throw Error('Settings storage could not be loaded');
     const api=ctx.pluginSettings, U=ctx.unscoped;
     let state=clean(raw),extras=clone(raw),saved=clone(state),live=false,ready=false,queue=Promise.resolve(),busy=0,error='',timer=null,retry=0,hiddenRef=null,unsubscribeHidden=null,unsubscribeReady=null,revision=0,overrideGeneration=0,taps=0,lastTap=null,nativeTimer=null;
-    const delays=[100,250,500,1000,2000,4000,8000,15000],listeners=new Set(),rows=new Map(),overrides=new Map(),learned=new Map();
+    const delays=[100,250,500,1000,2000,4000,8000,15000],listeners=new Set(),rows=new Map(),overrides=new Map(),learned=new Map(),installed=new Map();
+    let scanTask=null,scanTimer=null,scanAttempts=0,scanStatus='Not scanned yet',scanCount=0;
     const settings=()=>U.discord.modules.settings;
     const publicAvailable=()=>typeof api?.hasPluginSettings==='function'&&typeof api?.openPluginSettings==='function';
     const available=id=>publicAvailable()&&safe(()=>api.hasPluginSettings(id),false)===true;
@@ -49,12 +50,13 @@
     const visible=key=>protectedKey(key)||state.shortcuts[key]!==false;
     function catalog(){
       const result=new Map(known);
+      for(const [id,meta] of installed)result.set(id,meta);
       for(const [id,meta] of learned)result.set(id,meta);
       for(const id of Object.keys(state.pins))if(!result.has(id))result.set(id,{id,name:id,icon:'PuzzlePieceIcon'});
       for(const [id,data] of Object.entries(state.manual))result.set(id,{id,name:data.name,icon:result.get(id)?.icon||'PuzzlePieceIcon'});
       return [...result.values()].map(x=>({...x,pinned:pinned(x.id),available:available(x.id),manual:own(state.manual,x.id),known:known.has(x.id)})).sort((a,b)=>a.name.localeCompare(b.name));
     }
-    const describe=id=>{const meta=learned.get(id)||known.get(id)||{id,name:id,icon:'PuzzlePieceIcon'};return {...meta,name:state.manual[id]?.name||meta.name}};
+    const describe=id=>{const meta=learned.get(id)||installed.get(id)||known.get(id)||{id,name:id,icon:'PuzzlePieceIcon'};return {...meta,name:state.manual[id]?.name||meta.name}};
     function toast(message){safe(()=>U.discord.actions.ToastActionCreators.open('SETTINGS_PINS',{text:message}))}
     function open(id){if(!live||!available(id)){toast('Enable the plugin first and check that it has settings.');return false}try{api.openPluginSettings(id);return true}catch(_){toast('Could not open plugin settings.');return false}}
     function cancelTimer(){if(timer!==null){clearTimeout(timer);timer=null}}
@@ -84,6 +86,42 @@
         const wrapper=function(...args){const native=prev?Reflect.apply(prev,this,args):true;return native&&visible(key)};
         try{item.usePredicate=wrapper;if(item.usePredicate===wrapper)overrides.set(key,{item,descriptor:d,wrapper,generation:++overrideGeneration})}catch(_){}
       }
+    }
+    // Valenced 1.3.0 exposes the native installed-plugin inventory independently
+    // of Developer Mode. Read the list only; never execute, log, persist or share
+    // scripts, sources, errors or other fields returned by the bridge.
+    function cancelScanRetry(){if(scanTimer!==null){clearTimeout(scanTimer);scanTimer=null}}
+    function discover(reset=false){
+      if(!live)return Promise.resolve(false);
+      if(reset){scanAttempts=0;cancelScanRetry()}
+      if(scanTask)return scanTask;
+      const token=revision;
+      scanStatus='Scanning installed plugins…';notify();
+      const task=Promise.resolve().then(async()=>{
+        const bridge=U.modules?.native;
+        if(typeof bridge?.callNativeMethod!=='function')throw Error('Installed-plugin inventory unavailable');
+        const response=await bridge.callNativeMethod('valenced.plugins.list',[]);
+        // Public bridge unwraps the outer result; plugin system adds its own envelope.
+        if(!object(response)||own(response,'error')||!Array.isArray(response.result))throw Error('Installed-plugin inventory unavailable');
+        const next=new Map();
+        for(const item of response.result){
+          if(!object(item)||item.internal===true)continue;
+          const m=item.manifest;
+          if(!object(m)||!validId(m.id)||typeof m.name!=='string'||!m.name.trim())continue;
+          const icon=typeof m.icon==='string'&&m.icon.length<=4096?m.icon:'PuzzlePieceIcon';
+          next.set(m.id,{id:m.id,name:m.name.trim().slice(0,100),icon});
+        }
+        if(!live||token!==revision)return false;
+        installed.clear();for(const [id,meta] of next)installed.set(id,meta);
+        scanCount=next.size;scanStatus='Discovered '+scanCount+' installed plugins';scanAttempts=0;cancelScanRetry();
+        sync();return true;
+      }).catch(()=>{
+        if(!live||token!==revision)return false;
+        scanStatus='Automatic discovery unavailable — saved pins retained';notify();
+        if(scanAttempts<3&&scanTimer===null){const delay=[500,1500,4000][scanAttempts++];scanTimer=setTimeout(()=>{scanTimer=null;discover()},delay)}
+        return false;
+      }).finally(()=>{if(scanTask===task)scanTask=null});
+      scanTask=task;return task;
     }
     function syncHidden(){
       const p=privatePlugins();if(p!==hiddenRef){if(unsubscribeHidden)safe(unsubscribeHidden);unsubscribeHidden=null;hiddenRef=p;const emitter=p?.pEmitter;if(typeof emitter?.on==='function'&&typeof emitter?.off==='function'){const events=['register','unregister','stateUpdate','statusUpdate','metadataUpdate'],fn=()=>requestSync();const added=[];for(const ev of events){try{emitter.on(ev,fn);added.push(ev)}catch(_){}}unsubscribeHidden=()=>{for(const ev of added)safe(()=>emitter.off(ev,fn))}}}
@@ -134,19 +172,20 @@
     }
     function start(){
       if(live)return;live=true;revision++;try{const m=settings();unsubscribeReady=m.onSettingsModulesLoaded(()=>{if(live){ready=true;sync()}});if(!ready&&safe(()=>m.isSettingsModulesLoaded(),false)){ready=true;sync()}}catch(_){ready=false}
+      discover(true);
       if(!ready){const tick=()=>{if(!live)return;try{const m=settings();if(m.isSettingsModulesLoaded?.()){ready=true;sync();return}}catch(_){}timer=setTimeout(()=>{timer=null;tick()},1000)};if(timer===null)timer=setTimeout(()=>{timer=null;tick()},1000)}
     }
-    async function stop(){if(!live){await queue;return}live=false;revision++;cancelTimer();if(nativeTimer!==null){clearTimeout(nativeTimer);nativeTimer=null}if(unsubscribeReady)safe(unsubscribeReady);if(unsubscribeHidden)safe(unsubscribeHidden);unsubscribeReady=unsubscribeHidden=null;for(const [key,rec] of [...overrides])restoreOverride(key,rec);for(const id of [...rows.keys()])cleanupRow(id);refreshNative();await queue;listeners.clear()}
-    return {start,stop,catalog,open,refresh:sync,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn)},
+    async function stop(){if(!live){await queue;return}live=false;revision++;cancelTimer();cancelScanRetry();if(nativeTimer!==null){clearTimeout(nativeTimer);nativeTimer=null}if(unsubscribeReady)safe(unsubscribeReady);if(unsubscribeHidden)safe(unsubscribeHidden);unsubscribeReady=unsubscribeHidden=null;for(const [key,rec] of [...overrides])restoreOverride(key,rec);for(const id of [...rows.keys()])cleanupRow(id);refreshNative();await queue;listeners.clear()}
+    return {start,stop,catalog,open,refresh(){sync();return discover(true)},subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn)},
       retrySave(){return live?persist(clone(state)):Promise.reject(Error('Plugin is not active'))},
-      setPinned(id,value){if(typeof value!=='boolean')return Promise.reject(Error('Invalid switch value'));if(!validId(id)||!catalog().some(x=>x.id===id))return Promise.reject(Error('Unknown plugin'));return mutate(n=>{n.pins[id]=value===true;if(value===true&&!known.has(id)&&!own(n.manual,id)&&learned.has(id))n.manual[id]={name:learned.get(id).name}})},
+      setPinned(id,value){if(typeof value!=='boolean')return Promise.reject(Error('Invalid switch value'));if(!validId(id)||!catalog().some(x=>x.id===id))return Promise.reject(Error('Unknown plugin'));return mutate(n=>{n.pins[id]=value===true;if(value===true&&!known.has(id)&&!own(n.manual,id)&&(learned.has(id)||installed.has(id)))n.manual[id]={name:describe(id).name}})},
       togglePin(id){if(!validId(id)||!catalog().some(x=>x.id===id))return Promise.reject(Error('Unknown plugin'));const next=!pinned(id);taps++;lastTap={id,name:describe(id).name,value:next};return this.setPinned(id,next)},
       toggleShortcut(key){if(protectedKey(key)||!overrides.has(key))return Promise.reject(Error('Protected or unavailable shortcut'));return this.setShortcutVisible(key,!visible(key))},
-      addManual(id,name){id=String(id).trim();name=String(name??'').trim().slice(0,100);if(!validId(id))return Promise.reject(Error('Enter a valid plugin ID, not its display name.'));if(known.has(id))return mutate(n=>{n.pins[id]=true});return mutate(n=>{n.manual[id]={name:name||learned.get(id)?.name||id};n.pins[id]=true})},
+      addManual(id,name){id=String(id).trim();name=String(name??'').trim().slice(0,100);if(!validId(id))return Promise.reject(Error('Enter a valid plugin ID, not its display name.'));if(known.has(id))return mutate(n=>{n.pins[id]=true});return mutate(n=>{n.manual[id]={name:name||learned.get(id)?.name||installed.get(id)?.name||id};n.pins[id]=true})},
       removeManual(id){if(known.has(id))return Promise.reject(Error('Built-in entries cannot be removed'));return mutate(n=>{delete n.manual[id];delete n.pins[id]})},
       existing(){return shortcutRows().filter(x=>overrides.has(x.key)).map(x=>({...x,visible:visible(x.key),generation:overrides.get(x.key).generation}))},
       setShortcutVisible(key,value){if(protectedKey(key)||!overrides.has(key))return Promise.reject(Error('Protected or unavailable shortcut'));return mutate(n=>{n.shortcuts[key]=value===true})},
-      status(){return {live,ready,publicAvailable:publicAvailable(),developerAccess:!!privatePlugins()&&!!privateSettings(),busy:busy>0,dirty:!same(state,saved),error,registered:rows.size,advanced:overrides.size,taps,lastTap:lastTap?{...lastTap,active:pinned(lastTap.id),saved:own(saved.pins,lastTap.id)?saved.pins[lastTap.id]===true:defaults.has(lastTap.id),registered:rows.has(lastTap.id),available:available(lastTap.id)}:null}},
+      status(){return {live,ready,publicAvailable:publicAvailable(),developerAccess:!!privatePlugins()&&!!privateSettings(),busy:busy>0,dirty:!same(state,saved),error,registered:rows.size,advanced:overrides.size,scanStatus,scanCount,taps,lastTap:lastTap?{...lastTap,active:pinned(lastTap.id),saved:own(saved.pins,lastTap.id)?saved.pins[lastTap.id]===true:defaults.has(lastTap.id),registered:rows.has(lastTap.id),available:available(lastTap.id)}:null}},
       // All existing pins stay on disk even when the corresponding plugin is disabled.
     };
   }
@@ -191,14 +230,15 @@
     const run=async(fn,success)=>{try{setMessage('');await fn();if(success)setMessage(success)}catch(e){setMessage(String(e?.message||'Could not complete the change.'))}};
     const m=manager;if(!m)return h(N.View,{style:{padding:16,backgroundColor:'#111214'}},label(loadError||'Settings Pins is loading.'));
     const status=m.status(),all=m.catalog(),items=[];
-    items.push(label('Settings Pins',{fontSize:22,fontWeight:'700'},'title'),label('Pin settings for your plugins without Developer Mode. Pins appear when the target provides a settings page.',{color:muted,marginBottom:10},'intro'));
+    items.push(label('Settings Pins',{fontSize:22,fontWeight:'700'},'title'),label('Automatically find installed plugins and pin their settings without Developer Mode. Pins appear when the target provides a settings page.',{color:muted,marginBottom:10},'intro'));
     if(status.error||status.dirty||status.busy){items.push(label(status.busy?'Saving changes…':status.error||'Changes not saved yet.',{color:status.error?'#f23f43':muted,marginVertical:8},'saveStatus'));if(!status.busy&&status.dirty)items.push(button('Retry saving changes',()=>run(()=>m.retrySave(),'Changes saved.'),false,'retrySave'));}
     const last=status.lastTap;
     items.push(label('v'+VERSION+' · Tap count: '+status.taps+' · '+status.registered+' registered shortcuts',{color:muted,fontSize:12,marginTop:8},'buildStatus'));
     if(last)items.push(label(last.name+' ['+last.id+']: requested '+(last.value?'PIN':'UNPIN')+' · active '+(last.active?'ON':'OFF')+' · saved '+(last.saved?'ON':'OFF')+' · shortcut '+(last.registered?'registered':'missing')+' · target '+(last.available?'available':'unavailable'),{color:muted,fontSize:12,marginVertical:5},'lastTap'));
     if(message)items.push(label(message,{color:muted,marginVertical:6},'actionMessage'));
-    items.push(button('Refresh plugin list',()=>{m.refresh();setMessage('Plugin settings availability refreshed.')},false,'refresh'));
-    items.push(label('Your plugins and saved pins',{fontSize:17,fontWeight:'700',marginTop:12,marginBottom:4},'section'));
+    items.push(label(status.scanStatus,{color:muted,fontSize:12,marginVertical:6},'discoveryStatus'));
+    items.push(button('Refresh plugin list',()=>run(async()=>{await m.refresh()}),false,'refresh'));
+    items.push(label('Installed plugins and saved pins',{fontSize:17,fontWeight:'700',marginTop:12,marginBottom:4},'section'));
     const ui={h,N,label,button,run,update,muted,border,status};
     const availableRows=all.filter(p=>p.available),unavailableRows=all.filter(p=>!p.available);
     if(!availableRows.length)items.push(label('No available plugin settings found. Enable a plugin or refresh the list.',{color:muted,marginVertical:8},'emptyAvailable'));
@@ -211,7 +251,7 @@
     const field=(value,onChangeText,placeholder,key)=>h(N.TextInput,{key,value,onChangeText,placeholder,placeholderTextColor:muted,autoCorrect:false,autoCapitalize:'none',style:{color:text,backgroundColor:'#232428',borderColor:border,borderWidth:1,borderRadius:8,padding:12,marginVertical:4},accessibilityLabel:placeholder});
     items.push(field(manualId,setId,'Plugin ID','manualId'),field(manualName,setName,'Display name (optional)','manualName'),button('Add and pin plugin',()=>run(async()=>{await m.addManual(manualId,manualName);setId('');setName('')},'Plugin saved. Its shortcut appears when settings are available.'),status.busy||!manualId.trim(),'addManual'));
     items.push(label('Existing shortcuts (optional advanced controls)',{fontSize:17,fontWeight:'700',marginTop:22},'advancedTitle'));
-    if(!status.developerAccess)items.push(label('Developer Mode is off. Pins above are fully independent of it. Hiding shortcuts registered by unrelated plugins still requires Valenced’s optional internal API. Core settings and the Six’s QoL locked recovery shortcut are protected.',{color:muted,marginVertical:8},'advancedOff'));
+    if(!status.developerAccess)items.push(label('Developer Mode is off. Automatic plugin discovery and normal pinning do not require it. Hiding shortcuts registered by unrelated plugins still requires Valenced’s optional internal API. Core settings and the Six’s QoL locked recovery shortcut are protected.',{color:muted,marginVertical:8},'advancedOff'));
     else{const existing=m.existing();if(!existing.length)items.push(label('No supported existing shortcuts detected.',{color:muted,marginVertical:8},'emptyAdvanced'));for(const p of existing)items.push(renderExistingRow(p,m,ui,U));}
     items.push(label('v'+VERSION+' · '+status.registered+' registered shortcuts',{color:muted,fontSize:12,marginTop:16},'version'));
     return h(N.ScrollView,{style:{flex:1,backgroundColor:'#111214'},contentContainerStyle:{padding:16,paddingBottom:40}},...items);
